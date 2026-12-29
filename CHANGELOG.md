@@ -2,6 +2,24 @@
 
 ## 0.6.0
 
+- deciding by name: an alias or an ignore rule may be a glob (`*.customer_id`,
+  `crm.*.user_id`), and `decisions.yaml` holds one decision per column name — `alias_of`
+  makes every column the pattern reaches an alias of that key, `ignore` takes the name out
+  of the queue. A pattern that reaches no column is an error
+- `check` groups the undecided id columns by name, one line each; a table's own
+  single-column primary key is not counted as a reference
+- an entity carries impact: a change to the canonical column affects every alias
+- `propose`: the undecided names with the keys they might hold — a key with the same
+  name, a table named like the column, an audit column against an account-like table —
+  and with `--probe` the data chooses between candidates. The probe hands one read-only
+  query at a time to a client command the user configures (`probe.command`); the tool
+  holds no driver and no credentials, and only two counts come back
+- `propose --for NAME --parent <key column>` samples a name against a key a person named;
+  the columns vote and the exceptions are listed
+- `propose --write` drafts `decisions.yaml`, every entry at `accept: false`; an existing
+  file is appended to, never rewritten. MCP: the `propose` tool (static evidence only)
+- tables whose name contains a dot are skipped with a warning (`introspect --sqlite`,
+  `--ddl` and `--atlas`): the ledger could not write such a name
 - `introspect --ddl <script>` (or `-` for stdin): a SQLite DDL script runs in a
   temporary in-memory database and becomes `schema.json` — for a schema that
   exists only as migrations or as a dump of `sqlite_master`, with no `.db` file

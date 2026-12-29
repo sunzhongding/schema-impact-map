@@ -72,7 +72,7 @@ def test_render_writes_map_and_impact(tmp_path):
     assert "changed-add" in page
 
 
-TOOLS = {"build_graph", "check", "impact", "render", "introspect_sqlite", "context"}
+TOOLS = {"build_graph", "check", "impact", "render", "introspect_sqlite", "context", "propose"}
 
 
 def test_create_server_registers_the_tools():

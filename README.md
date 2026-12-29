@@ -121,6 +121,109 @@ diff *is* the schema change. Comments and row counts people wrote in `schema.jso
 survive for every table and column the refresh still finds; a comment the database
 itself provides wins over the old one.
 
+### A schema with no foreign keys
+
+An old database usually declares few or none of its foreign keys: the first real schema
+this ran on has 932 `*_id` columns and not one declared foreign key, and 913 of them wait
+for a decision. `check` lists what no relation or entity explains, one line per column
+name — the names repeat, so deciding `creator_id` once settles every table that has it:
+
+```text
+FAIL: 6 unresolved id column(s) in 5 name(s)
+  ? customer_id x2  (shop)
+  ? creator_id x1  (shop)
+  ? device_id x1  (shop)
+  ...
+```
+
+`propose` queues those names with the key each might hold:
+
+```text
+$ schema-impact-map propose --data ledger
+# Undecided id columns · 6 in 5 name(s)
+
+| columns | database | name | the database says | candidate | evidence |
+| ---: | --- | --- | --- | --- | --- |
+| 2 | `shop` | `customer_id` |  | `shop.customers.customer_id` (+2 more) | same_name_key 0.70 |
+| 1 | `shop` | `creator_id` |  | `shop.users.id` | audit 0.30 |
+| 1 | `shop` | `device_id` |  | — | no table named like it: an audit or a polymorphic column? `--for NAME --parent <key>` |
+```
+
+The evidence is read from the ledger and nothing else: a key with the same name
+(`same_name_key`, 0.7), a table named like the column (`naming`, 0.5), an audit-style
+column and a table that looks like an account table (`audit`, 0.3 — a guess worth
+probing, never a decision). A candidate at 0.7 or above is a suggestion; the rest are
+listed for a person to settle. A column a join in `sql/` touches is already an edge of the
+graph and never comes here.
+
+**Let the data choose.** With a probe configured, `--probe` samples each undecided column
+and counts the values the candidate key does not have. The tool holds no driver and no
+password: it writes the read-only query and hands it to a client you configure, which
+connects the way it always does (its own `.my.cnf`, `PGPASSFILE`, environment):
+
+```yaml
+# schema-impact-map.yaml
+probe:
+  command: [mysql, --batch, --raw, --skip-column-names, -h, db, -u, me]
+  sample: 100000      # rows looked at per column
+  timeout: 120        # seconds to wait for one answer
+```
+
+```text
+$ schema-impact-map propose --data ledger --probe --for customer_id,item_id,tag_id
+  probing shop.customer_id: 4 queries
+  probing shop.item_id: 2 queries
+  probing shop.tag_id: 1 query
+# Undecided id columns · 4 in 3 name(s)
+
+| 2 | `shop` | `customer_id` |  | `shop.customers.customer_id` (+1 more) | same_name_key, value_overlap 0.95 · all 125 sampled values are keys |
+| 1 | `shop` | `item_id` |  | `shop.items.id` (+1 more) | naming, value_overlap 0.70 · 2 of 5 sampled values are not keys; by far the best of the 2 probed |
+| 1 | `shop` | `tag_id` |  | `shop.tags.id` | naming 0.50 · no rows in the 1 sampled table(s) |
+```
+
+Every sampled value being a key gives 0.95; at least nine in ten gives 0.7, with the
+count of those that are not; fewer gives 0.1. A candidate that finds at least half while
+every other finds next to nothing is proposed as *by far the best* — old data is rarely
+clean, and a parent with dangling children is still the parent. Only two counts come back
+from each query; no value leaves the database.
+
+**Test a hypothesis.** When no table is named like the column, a person usually knows what
+it holds. `--for NAME --parent <key column>` samples the columns of that name against the
+key they name, and the columns vote:
+
+```text
+$ schema-impact-map propose --data ledger --for customer_id --parent shop.customer_profiles.id
+# Do these columns hold `shop.customer_profiles.id`?
+
+## `shop.customer_id` · 0 of 2 sampled columns hold it
+
+| column | sampled | not keys |
+| --- | ---: | ---: |
+| `shop.carts.customer_id` | 120 | 120 |
+| `shop.orders.customer_id` | 5 | 5 |
+```
+
+**Record the decisions.** `--write` adds the queued names to `decisions.yaml`, every entry
+drafted with `accept: false` and the evidence it rests on; nothing counts until a person
+sets `accept: true`. A draft never rewrites a file, and a name already in it is left alone.
+
+```yaml
+- name: customer_id
+  pattern: shop.*.customer_id      # or *.creator_id for every database
+  accept: true
+  alias_of: shop.customers.customer_id
+- name: device_id
+  pattern: shop.*.device_id
+  accept: true
+  ignore: a device serial, not an account
+```
+
+`alias_of` makes every column the pattern reaches an alias of that key — the same thing
+an entry in `entities.yaml` says — so a change to the key affects all of them. `ignore`
+takes the name out of the queue with the reason. The draft also keeps `columns`,
+`comment` and the candidates it saw; they are notes for the person reading it, not read by
+the tool.
+
 ## How it works
 
 ```
@@ -162,8 +265,15 @@ entities:
       - billing.invoices.customer_id
 ```
 
-The map marks `C` (canonical), `A` (alias) and `K` (business key). The check fails if a
-`*_id` column has no relation and no entity declaration.
+The map marks `C` (canonical), `A` (alias) and `K` (business key). An alias may be a glob
+(`*.customer_id`, `shop.orders.*_id`): where a name means one thing in a dozen tables, one
+line says so. A pattern that reaches no column is an error, so a renamed column does not
+leave a silent rule behind. An alias carries impact: a change to the canonical column
+affects every alias.
+
+`check` lists every `*_id` column that no relation, entity or accepted decision explains.
+A table's own single-column primary key is what others reference, not a reference: it is
+never in that list.
 
 ### 4. Impact
 
@@ -202,12 +312,18 @@ default_database: shop
 schema: schema.json
 entities: entities.yaml
 rules: rules.yaml
+decisions: decisions.yaml   # optional: drafted by `propose --write`
 sql: sql
+probe:                      # optional: lets `propose --probe` sample values
+  command: [mysql, --batch, --raw, --skip-column-names, -h, db, -u, me]
+  sample: 100000
 ```
 
 - `schema.json`: databases → tables → columns, plus declared `relations`
 - `entities.yaml`: canonical / aliases / business keys (human decisions)
 - `rules.yaml`: `*_id` patterns and columns that are not relationships
+- `decisions.yaml`: one decision per column name, drafted by `propose --write`, counted
+  with `accept: true`
 - `sql/`: `.sql` files whose joins are parsed into field-level edges
 - `plans/`: YAML deltas for `schema-impact-map impact`
 
@@ -227,6 +343,10 @@ schema-impact-map impact --plan plan.yaml --fail-on breaking  # CI gate
 schema-impact-map plan   --diff origin/main...HEAD --data ledger --out plan.yaml
 schema-impact-map context --data ledger --for "crm.customers,shop.orders" --budget 1500
 schema-impact-map check  --data examples/shop
+schema-impact-map propose --data ledger                                   # undecided names + candidates
+schema-impact-map propose --data ledger --probe --for creator_id          # let the data choose
+schema-impact-map propose --data ledger --for owner_id --parent crm.owners.id
+schema-impact-map propose --data ledger --write                           # draft decisions.yaml
 schema-impact-map demo   --data examples/shop --out site
 schema-impact-map introspect --sqlite app.db --out ledger               # schema.json from a .db file
 schema-impact-map introspect --ddl schema.sql --name shop --out ledger  # or from a DDL script
@@ -238,7 +358,8 @@ schema-impact-map mcp    # serve the MCP tools over stdio
 
 - every declared relation points to a real column
 - every entity member exists
-- every `*_id` column is explained by a relation or an entity (or ignored with a reason)
+- every `*_id` column is explained by a relation, an entity or an accepted decision (or
+  ignored with a reason); those that are not come back grouped by name
 
 ## Use it from your agent
 
@@ -249,6 +370,7 @@ pick up.
 ```bash
 uv tool install "schema-impact-map[mcp]"   # or: pipx install "schema-impact-map[mcp]"
 schema-impact-map mcp                      # MCP tools: check, impact, render, build_graph, introspect_sqlite
+                                           #             context, propose
 ```
 
 | Client | What to install | Guide |
@@ -259,7 +381,9 @@ schema-impact-map mcp                      # MCP tools: check, impact, render, b
 | **WorkBuddy** | `~/.workbuddy/mcp.json` + skill upload | [docs/integrations/workbuddy.md](docs/integrations/workbuddy.md) |
 
 All four tools are local and read-only: they read the ledger, parse SQL text, and write at
-most the HTML page you asked for. No database connection, no credentials, no network.
+most the HTML page you asked for. No database connection, no credentials, no network. The
+`propose` tool reads the ledger only; probing values is a command-line step the user runs
+with a client they configured.
 
 ## Review schema changes in a pull request
 
@@ -350,10 +474,10 @@ The demo already models four databases and cross-database relations. What has sh
 | 0.3 | SQLite introspection (`introspect --sqlite`) and `dialect: sqlite` |
 | 0.4 | PR review: `impact --format md/json`, the `--fail-on` gate, a composite GitHub Action |
 | 0.5 | `plan --diff` (a plan from the migration) and `context` (the slice an agent needs) |
-| 0.6 | `introspect --ddl` (a DDL script) and `introspect --atlas` (any engine Atlas supports) |
+| 0.6 | `introspect --ddl` (a DDL script), `introspect --atlas` (any engine Atlas supports), and deciding by name: `propose`, the value-overlap probe, `decisions.yaml` |
 
-Not built yet: value-overlap probing (sampling values to find undeclared relationships)
-and connectors that read MySQL/PostgreSQL without Atlas.
+Not built yet: connectors that read MySQL/PostgreSQL without Atlas — the probe reads
+values through your own client, the schema still arrives through an Atlas document.
 
 The qualified name is designed to grow from `database.table.column` to
 `instance.database.schema.table.column`; see [docs/design.md](docs/design.md).
@@ -366,6 +490,8 @@ The qualified name is designed to grow from `database.table.column` to
 - The map only contains schema names and declared relations, not row values.
 - `introspect` reads schema metadata only, never rows: `--sqlite` opens the file
   read-only, `--ddl` runs the script in memory, `--atlas` reads a document.
+- The probe holds no credentials either: it runs the client command you configured and
+  reads back two counts. No value leaves the database.
 
 ## Contributing
 
@@ -387,6 +513,10 @@ open site/impact.html     # 影响高亮
 
 账本可以从真实的库生成：SQLite 文件或建表脚本用 `introspect --sqlite` / `--ddl`，
 其他数据库用 `--atlas` 读 Atlas 的导出。工具自己不存连接，也不读任何一行数据。
+
+旧库多半没有外键。`check` 按字段名列出还没交代关系的 id 列，`propose` 给出每个名字可能指向的键
+和证据；配好自己惯用的数据库客户端后，`--probe` 可以抽样让数据来分高下。`--write` 把这些名字
+起草成 `decisions.yaml`，每条都是 `accept: false`——关系由人来定，人点头的才算数。
 
 ## License
 

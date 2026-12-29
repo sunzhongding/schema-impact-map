@@ -177,6 +177,8 @@ def read_atlas(
         if not schema_name:
             raise DataError(f"{source}: a schema has no name")
         for table in schema.get("tables") or []:
+            if "." in table["name"]:
+                continue
             tables[f"{schema_name}.{table['name']}"] = table
             by_name.setdefault(table["name"], []).append(f"{schema_name}.{table['name']}")
 
@@ -188,18 +190,23 @@ def read_atlas(
         database = name if name is not None else schema_name
         imported = []
         for table in sorted(schema.get("tables") or [], key=lambda item: item["name"]):
-            columns = _columns(table)
-            if not columns:
-                warnings.append(f"{table['name']}: no columns, skipped")
+            table_name = table["name"]
+            if "." in table_name:
+                # MySQL allows a dot inside a quoted table name; a tool that
+                # prefixed `schema.` to a table has been seen to leave such copies
+                warnings.append(
+                    f"{schema_name}: table name contains a dot, skipped: {table_name}"
+                )
                 continue
-            entry = {"name": table["name"], "columns": columns}
+            if not _column_names(table):
+                warnings.append(f"{table_name}: no columns, skipped")
+                continue
+            entry = {"name": table_name, "columns": _columns(table)}
             if isinstance(table.get("comment"), str) and table["comment"].strip():
                 entry["comment"] = table["comment"]
             imported.append(entry)
             for key in table.get("foreign_keys") or []:
-                relation = _relation(
-                    key, table["name"], schema_name, tables, by_name, name, warnings
-                )
+                relation = _relation(key, table_name, schema_name, tables, by_name, name, warnings)
                 if relation:
                     relations.append(relation)
         views = schema.get("views")

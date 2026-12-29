@@ -180,6 +180,14 @@ def test_cli_introspect_refuses_a_dialect_for_a_sqlite_source(tmp_path: Path, db
     assert not (tmp_path / "schema.json").exists()
 
 
+def test_a_table_whose_name_holds_a_dot_is_skipped():
+    # a quoted name may hold a dot; the ledger writes database.table, so such a
+    # table could not be named
+    schema, warnings = introspect_ddl('CREATE TABLE "a.b" (id INTEGER PRIMARY KEY);\n' + DDL)
+    assert "a.b" not in [table["name"] for table in schema["databases"][0]["tables"]]
+    assert "table name contains a dot, skipped: a.b" in warnings
+
+
 def test_a_partial_unique_index_does_not_make_a_key(db: Path):
     schema, _ = introspect_sqlite(db)
     notes = next(t for t in schema["databases"][0]["tables"] if t["name"] == "notes")

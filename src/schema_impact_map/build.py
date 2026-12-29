@@ -329,7 +329,11 @@ class Builder:
         patterns = self.rules.get("relation_patterns") or ["*_id"]
         orphans = []
         for table in tables:
+            sole_key = sum(1 for c in table["columns"] if c["pk"]) == 1
             for column in table["columns"]:
+                # a table's own primary key is what others reference, not a reference
+                if column["pk"] and sole_key:
+                    continue
                 if not any(
                     column["name"].endswith(pattern.lstrip("*")) if pattern.startswith("*")
                     else column["name"] == pattern
@@ -376,6 +380,7 @@ class Builder:
         graph = {
             "version": 1,
             "name": self.config.get("name", self.data_dir.name),
+            "dialect": self.dialect,
             "instance": self.schema.get("instance", "demo"),
             "databases": sorted(self.databases.values(), key=lambda item: item["name"]),
             "tables": [
@@ -409,7 +414,7 @@ def build_from_dir(data_dir: Path) -> dict:
 
 
 def _group_by_name(orphans: list[str]) -> list[dict]:
-    """Unresolved columns by bare name: one line in a queue decides 190 columns."""
+    """Unresolved columns by bare name: one line in a queue decides 167 columns."""
     groups: dict[str, dict] = {}
     for qualified in orphans:
         name = qualified.rsplit(".", 1)[-1]

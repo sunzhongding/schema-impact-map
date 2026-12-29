@@ -31,6 +31,7 @@ ledger/
 ├── schema.json              # databases -> tables -> columns, keys, declared relations
 ├── entities.yaml            # human decisions: canonical column, aliases, business keys
 ├── rules.yaml               # patterns that are NOT relationships
+├── decisions.yaml           # optional: one decision per column name, drafted by `propose --write`
 ├── sql/                     # real SQL; joins are parsed into column-level edges
 └── plans/                   # optional what-if YAML files
 ```
@@ -47,14 +48,19 @@ schema-impact-map introspect --atlas atlas.json --dialect mysql --out ledger   #
 For MySQL, PostgreSQL and the rest the document comes from
 `atlas schema inspect --url <url> --format '{{ json . }}'`; Atlas makes that connection,
 not this tool. A schema that lives only in migrations is a DDL script on stdin
-(`--ddl -`). `check` then lists the `*_id` columns no relation explains — fill
-`entities.yaml` and `rules.yaml` from what the code and the people say, never to make a
-finding disappear.
+(`--ddl -`). `check` then lists the `*_id` columns no relation explains, one line per
+column name. For an old schema with no foreign keys that list is long: `propose` queues the
+names with the keys they might hold and the evidence for each; `propose --write` drafts
+`decisions.yaml` with every entry at `accept: false`. Present the queue and its evidence;
+the decision is the user's. Never write `accept: true` yourself, and never fill
+`entities.yaml`, `rules.yaml` or `decisions.yaml` to make a finding disappear.
 
 ## Commands
 
 ```bash
 schema-impact-map check   --data <ledger>                      # validate the ledger
+schema-impact-map propose --data <ledger>                        # undecided names + candidates
+schema-impact-map propose --data <ledger> --for name --parent db.table.column
 schema-impact-map context --data <ledger> --for "t1,t2" --budget 1500
 schema-impact-map impact  --data <ledger> --plan <plan.yaml> --format md
 schema-impact-map plan    --diff origin/main...HEAD --data <ledger> --out plan.yaml
@@ -66,7 +72,9 @@ and SQL inside a token budget. `plan --diff` turns a migration diff into a plan 
 did not write one.
 
 With the MCP server (`schema-impact-map mcp`) the same work is available as the tools
-`check`, `impact`, `render` and `build_graph`.
+`check`, `impact`, `render`, `build_graph`, `context` and `propose`. The `propose` tool
+reads the ledger only; sampling values (`propose --probe`) runs a client the user
+configured, so it is a command-line step for them.
 
 ## Plan format
 
@@ -101,11 +109,14 @@ Every edge carries `confidence` and `method`: `fk` 1.0, `sql_join` 0.9, `value_o
 ## Rules
 
 - **Read-only.** Never edit the ledger, the SQL or the plan to make an impact disappear;
-  report the impact and let the human decide.
+  report the impact and let the human decide. A draft in `decisions.yaml` is theirs to
+  accept: leave every entry at `accept: false`.
 - **No database access.** The tool never connects to a database and never needs credentials:
   `--sqlite` opens a file read-only, `--ddl` runs in memory, `--atlas` reads a document.
   Atlas makes any real connection — the user runs it or hands you its output; never ask
-  for credentials yourself.
+  for credentials yourself. The probe is the user's too: when they want `propose --probe`
+  they add `probe.command` to their ledger themselves; never put a client command, a host
+  or a password into a ledger for them.
 - **Link, don't dump.** Give the user the summary (changed / affected / collisions / SQL)
   and the generated HTML path; paste only the few rows that matter.
 - **Missing ledger is a finding.** If there is no ledger for the schema under change, say

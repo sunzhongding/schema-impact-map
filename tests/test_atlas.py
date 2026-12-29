@@ -153,11 +153,25 @@ def test_a_partial_unique_index_reads_as_unique():
 
 
 def test_a_table_without_a_primary_key_has_no_key_columns():
-    # 18 of the 364 tables of the first real schema this was run on had none
+    # 18 of the 361 tables of the first real schema this was run on had none
     doc = json.loads(document("mysql"))
     del doc["schemas"][0]["tables"][0]["primary_key"]
     schema, _ = read_atlas(json.dumps(doc))
     assert not any(column["pk"] for column in by_name(schema)["customers"]["columns"])
+
+
+def test_a_table_whose_name_holds_a_dot_is_skipped():
+    # 3 of the tables in the first real document this was run on were copies a
+    # tool had made under the quoted name `schema.table`; the ledger names a
+    # table database.table, so such a name could not be written down
+    doc = json.loads(document("mysql"))
+    schema = doc["schemas"][0]
+    stray = copy.deepcopy(schema["tables"][0])
+    stray["name"], stray["foreign_keys"] = f"{schema['name']}.{stray['name']}", []
+    schema["tables"].append(stray)
+    result, warnings = read_atlas(json.dumps(doc))
+    assert stray["name"] not in by_name(result)
+    assert f"{schema['name']}: table name contains a dot, skipped: {stray['name']}" in warnings
 
 
 def test_a_foreign_key_whose_parent_is_ambiguous_is_skipped():

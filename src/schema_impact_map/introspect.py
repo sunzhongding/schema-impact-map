@@ -136,6 +136,10 @@ def _read_schema(conn: sqlite3.Connection, name: str, comment: str) -> tuple[dic
 
     tables: dict[str, list[dict]] = {}
     for table in table_names:
+        if "." in table:
+            # a quoted name may hold a dot; the ledger could not write it
+            warnings.append(f"table name contains a dot, skipped: {table}")
+            continue
         columns = _columns(conn, table)
         if not columns:
             warnings.append(f"{table}: no columns, skipped")

@@ -22,6 +22,7 @@ from .build import CONFIG_FILE, build_from_dir
 from .context import build_context
 from .impact import analyze
 from .introspect import write_sqlite_ledger
+from .propose import propose as undecided_by_name
 from .io import DataError, load_yaml, load_yaml_text
 from .render import write_html
 
@@ -31,10 +32,14 @@ INSTRUCTIONS = """\
 Schema Impact Map answers one question: if this column changes, what breaks?
 
 Workflow:
-1. `check` the ledger (dangling relations, unknown entity members, unexplained *_id columns).
-2. `impact` a plan to get the changed columns, affected columns, naming collisions and
+1. `check` the ledger. Structural errors come back as `errors`; id columns that no
+   relation or decision explains come back as `unresolved`, one entry per column name.
+2. For a schema without foreign keys, `propose` queues the undecided columns by
+   database and name with the keys they might hold. Present the queue with its
+   evidence; the decision is the user's. Never write `accept: true` yourself.
+3. `impact` a plan to get the changed columns, affected columns, naming collisions and
    affected SQL statements.
-3. `render` only when the user wants a page they can open or share.
+4. `render` only when the user wants a page they can open or share.
 
 `data_dir` points at a ledger folder: schema-impact-map.yaml + schema.json +
 entities.yaml + rules.yaml + sql/ (see examples/shop in the repository). When the user
@@ -260,6 +265,36 @@ def context(data_dir: str = ".", targets: str = "", budget: int = 1500) -> dict:
     return {"ok": True, "markdown": text, **stats}
 
 
+def propose(data_dir: str = ".", names: str = "") -> dict:
+    """Queue the undecided id columns by database and name, with the keys they might hold.
+
+    Reads the ledger only, so the evidence is static: keys with the same name,
+    tables named like the column, account-like tables for audit columns. A column
+    a join in `sql/` touches is already an edge of the graph and never queues.
+    Each group carries its ranked candidates and a suggestion when one stands out. ``names`` is a comma separated list of column names, or
+    `database.name` for one database. Present the queue; the decision is the
+    user's, in `decisions.yaml`.
+    """
+    try:
+        graph = build_from_dir(_data_dir(data_dir))
+        if graph["check"]["errors"]:
+            return {"ok": False, "error": f"{len(graph['check']['errors'])} data check error(s)", "errors": list(graph["check"]["errors"])}
+        wanted = {part.strip() for part in names.split(",") if part.strip()} or None
+        result = undecided_by_name(graph, names=wanted)
+    except DataError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {
+        "ok": True,
+        "ledger": result["ledger"],
+        "total": result["total"],
+        "names": result["names"],
+        "groups": [
+            {**group, "columns": group["columns"][:5], "candidates": group["candidates"][:3]}
+            for group in result["groups"]
+        ],
+    }
+
+
 def create_server():
     """Build the MCP server; imported lazily so the CLI works without the extra."""
     from mcp.server.mcpserver import MCPServer
@@ -269,7 +304,7 @@ def create_server():
         version=__version__,
         instructions=INSTRUCTIONS,
     )
-    for tool in (build_graph, check, impact, render, introspect_sqlite, context):
+    for tool in (build_graph, check, impact, render, introspect_sqlite, context, propose):
         server.add_tool(tool)
     return server
 

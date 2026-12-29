@@ -9,18 +9,33 @@ import yaml
 
 from . import __version__
 from .atlas import INSPECT_FORMAT, read_atlas
-from .build import build_from_dir
+from .build import CONFIG_FILE, build_from_dir
 from .context import build_context
 from .impact import analyze_file
 from .introspect import introspect_ddl, write_ledger, write_sqlite_ledger
-from .io import DataError, write_json
+from .io import DataError, load_yaml, write_json
 from .plan import added_lines, derive_plan, git_diff
+from .probe import DEFAULT_SAMPLE, DEFAULT_TIMEOUT, Probe
+from .propose import (
+    against,
+    against_groups,
+    against_markdown,
+    draft,
+    pending,
+    propose as undecided_by_name,
+    to_markdown as queue_markdown,
+)
 from .render import write_html
 from .report import failure, summary_line, to_json, to_markdown
 
 
 DEFAULT_DATA = Path("examples/shop")
 DEFAULT_OUT = Path("site")
+DECISIONS_HEADER = (
+    "# Drafted by `schema-impact-map propose`. An entry counts only with `accept: true`:\n"
+    "#   alias_of <key column>  every column the pattern reaches holds that key\n"
+    "#   ignore <reason>         the pattern is not a relationship at all\n"
+)
 
 
 def _build(data: Path) -> dict:
@@ -266,6 +281,69 @@ def cmd_context(args) -> int:
     return 0
 
 
+def cmd_propose(args) -> int:
+    graph = build_from_dir(args.data)
+    if graph["check"]["errors"]:
+        for error in graph["check"]["errors"]:
+            print(f"  ! {error}", file=sys.stderr)
+        raise DataError(f"{len(graph['check']['errors'])} data check error(s); fix them first")
+    # --for takes a column name in every database, or database.name for one
+    known = {f'{column["database"]}.{column["name"]}' for column in graph["columns"]}
+    bare = {target.split(".", 1)[1] for target in known}
+    names = {part.strip() for part in args.for_.split(",") if part.strip()} if args.for_ else None
+    if names:
+        for name in sorted(names):
+            if name not in known and name not in bare:
+                print(f"  ! no column named: {name}", file=sys.stderr)
+        names = {name for name in names if name in known or name in bare}
+        if not names:
+            return 0
+    if args.parent and not names:
+        raise DataError("--parent goes with --for: which column names might hold this key?")
+
+    config = load_yaml(args.data / CONFIG_FILE)
+    settings = config.get("probe") or {}
+    probe = None
+    if args.probe or args.parent:
+        probe = Probe(
+            settings.get("command"), graph["dialect"],
+            settings.get("sample", DEFAULT_SAMPLE), settings.get("timeout", DEFAULT_TIMEOUT),
+        )
+    def progress(name: str, asked: int) -> None:
+        print(f"  probing {name}: {asked} quer{'y' if asked == 1 else 'ies'}", file=sys.stderr)
+
+    try:
+        if args.parent:
+            checked = against(graph, names, args.parent, probe)
+            groups = against_groups(checked)
+            text = json.dumps(checked, ensure_ascii=False, indent=2) if args.format == "json" else against_markdown(checked)
+        else:
+            result = undecided_by_name(
+                graph, names=names, candidates=args.candidates, probe=probe,
+                on_group=progress if probe else None,
+            )
+            groups = result["groups"]
+            text = json.dumps(result, ensure_ascii=False, indent=2) if args.format == "json" else queue_markdown(result)
+    finally:
+        if probe:
+            probe.close()
+    print(text)
+
+    if args.write:
+        target = args.data / config.get("decisions", "decisions.yaml")
+        entries = (load_yaml(target) or []) if target.exists() else []
+        existing = {entry.get("pattern") for entry in entries}
+        added = draft({"groups": groups}, existing)
+        if added:
+            header = "" if target.exists() else DECISIONS_HEADER
+            with target.open("a", encoding="utf-8") as handle:
+                handle.write(header + added)
+        count = len(pending(groups, existing))
+        print(f"-> {target}: {count} name(s) added with accept: false", file=sys.stderr)
+        print("   set accept: true on the ones you agree with; `check` then counts them decided", file=sys.stderr)
+    return 0
+
+
 def cmd_mcp(args) -> int:
     from .mcp import main as serve_mcp
 
@@ -367,6 +445,23 @@ def build_parser() -> argparse.ArgumentParser:
     context.add_argument("--budget", type=int, default=1500, help="token budget (default: 1500)")
     context.add_argument("--out", type=Path, help="write the markdown here (default: stdout)")
     context.set_defaults(func=cmd_context)
+
+    propose_cmd = sub.add_parser(
+        "propose", help="queue the undecided id columns by name, with the keys they might hold"
+    )
+    propose_cmd.add_argument("--data", type=Path, default=DEFAULT_DATA)
+    propose_cmd.add_argument("--for", dest="for_",
+                             help="comma separated column names (default: every undecided name)")
+    propose_cmd.add_argument("--parent",
+                             help="with --for: sample those columns against this key column")
+    propose_cmd.add_argument("--probe", action="store_true",
+                             help="let the data choose between candidates (needs probe.command)")
+    propose_cmd.add_argument("--candidates", type=int, default=5,
+                             help="candidates kept per column (default: 5)")
+    propose_cmd.add_argument("--format", choices=["md", "json"], default="md")
+    propose_cmd.add_argument("--write", action="store_true",
+                             help="add the new names to decisions.yaml, each with accept: false")
+    propose_cmd.set_defaults(func=cmd_propose)
 
     sub.add_parser(
         "mcp",

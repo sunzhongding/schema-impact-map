@@ -16,7 +16,7 @@ small part of the second and third. The review gap is not "can we draw an ERD"; 
 ## Three layers
 
 ```
-ledger (source)         schema.json + entities.yaml + rules.yaml + sql/
+ledger (source)         schema.json + entities.yaml + rules.yaml + decisions.yaml + sql/
       │
       ▼
 graph (derived)         nodes + edges + evidence
@@ -62,6 +62,31 @@ means a stronger/declared relationship.
 The demo keeps this distinction even though its data is synthetic: `fk` edges are 1.0,
 `sql_join` edges are 0.9, and merging them upgrades the edge to 1.0.
 
+## Deciding by name
+
+A schema imported from an old database usually declares no foreign key, and a queue of
+913 columns is a queue nobody works through. But the names repeat, so the unit of work is
+the column name inside one database, and a decision is a pattern:
+
+1. `check` groups the undecided columns by `(database, name)`.
+2. `propose` gathers what the ledger says about each name: a key with the same name (0.7),
+   a table named like the column (0.5), an audit column against an account-like table
+   (0.3). The graph decides what reaches the queue — a column a join in `sql/` touches is
+   already an edge, and a table's own primary key is what others reference.
+3. With a probe the data chooses: sample the column, count the values the candidate key
+   lacks. The probe is a client command the user configures; the tool writes the query and
+   reads two counts. It holds no driver and no credential by design — the client connects
+   the way it always does and the password stays where that client keeps it.
+4. A person decides. `propose --write` drafts `decisions.yaml` with every entry at
+   `accept: false`; an entry counts only when they set `accept: true`. Facts come from the
+   sources, a decision is marked as a person's, and the evidence it rested on stays next
+   to it.
+
+The thresholds are loose on purpose. Old data is rarely clean, so nine sampled values in
+ten being keys still proposes the candidate, and the sentence says how many disagree. A
+candidate that finds at least half while every other finds nothing is proposed as the only
+one worth a look.
+
 ## Impact algorithm (v0.1)
 
 For each changed column:
@@ -100,6 +125,8 @@ value overlap) and a human confirmation. A single naming match is never enough.
 
 - Full data replication
 - Automatic joins without evidence
+- A relationship nobody accepted: the queue and the probe are evidence, `accept: true` is
+  a person's act
 - Frontend component scanning
 - A hosted control plane in v0.1
 - A change-history or snapshot store: every run reads the ledger and writes only the file you

@@ -67,6 +67,26 @@ def test_undecided_columns_come_back_grouped_by_name(small: Path):
     ]
 
 
+def test_a_primary_key_named_like_a_reference_is_not_undecided(small: Path):
+    # 19 of the 361 tables of the first real schema this was run on are keyed by
+    # a column called *_id: a table's own key is what others reference, not a reference
+    schema = json.loads(json.dumps(SMALL))
+    customer = {"name": "customers", "columns": [{"name": "customer_id", "type": "bigint", "pk": True}]}
+    schema["databases"][0]["tables"].append(customer)
+    (small / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
+    check = build_from_dir(small)["check"]
+    assert [g["name"] for g in check["unresolved"]] == ["device_id", "owner_id", "user_id"]
+
+    # half of a composite key is another matter: both halves stay in the queue
+    customer["columns"].append({"name": "tenant_id", "type": "bigint", "pk": True})
+    (small / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
+    check = build_from_dir(small)["check"]
+    assert check["orphans"][:2] == ["shop.customers.customer_id", "shop.customers.tenant_id"]
+    assert [g["name"] for g in check["unresolved"]] == [          # the widest name first
+        "device_id", "customer_id", "owner_id", "tenant_id", "user_id",
+    ]
+
+
 def test_views_are_not_hidden_by_undecided_columns(small: Path, tmp_path: Path, capsys):
     assert cli.main(["check", "--data", str(small)]) == 1
     out = capsys.readouterr().out
