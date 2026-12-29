@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.0
+
+- `introspect --ddl <script>` (or `-` for stdin): a SQLite DDL script runs in a
+  temporary in-memory database and becomes `schema.json` — for a schema that
+  exists only as migrations or as a dump of `sqlite_master`, with no `.db` file
+  to point at
+- `introspect --atlas <document>` (or `-`) `--dialect <dialect>`: the JSON of
+  `atlas schema inspect --format '{{ json . }}'` becomes `schema.json`, so
+  MySQL, PostgreSQL and every other engine Atlas supports needs no driver here.
+  Each schema in the document becomes a database; a foreign key into another
+  schema is resolved by name and the relation says so
+- `introspect --force` keeps the notes people wrote: comments and row counts in
+  the old `schema.json` survive for the tables and columns a refresh still
+  finds, and a comment the database provides wins over the old one
+- a partial unique index no longer marks its column as a key (`introspect
+  --sqlite` and `--ddl`). In an Atlas document a partial unique index is
+  indistinguishable from a full one and still reads as `unique`
+- the reader is pinned to documents Atlas really printed: `tests/fixtures/atlas`
+  holds captures from SQLite, MySQL 8.4 and PostgreSQL 17, and the `atlas`
+  workflow checks them against live engines whenever the reader changes
+- README roadmap corrected to what shipped; plugin and marketplace manifests
+  follow the version
+
 ## 0.5.1
 
 - the map names every level: `DATABASE billing` on the box, `crm.customers` on the table

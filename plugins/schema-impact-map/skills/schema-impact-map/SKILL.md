@@ -4,7 +4,7 @@ description: Find what a relational schema change touches before editing migrati
 license: Apache-2.0
 metadata:
   author: sunzhongding
-  version: 0.5.1
+  version: 0.6.0
 ---
 
 # Schema Impact Map
@@ -35,10 +35,21 @@ ledger/
 └── plans/                   # optional what-if YAML files
 ```
 
-If the repository has no ledger, say so instead of inventing one. A SQLite file can become
-one without a server: `schema-impact-map introspect --sqlite app.db --out ledger --write-config`
-opens it read-only and writes `schema.json` plus a starter config. For other engines, offer to
-generate `schema.json` from `information_schema` (read-only) or from DDL files.
+If the repository has no ledger, say so instead of inventing one. Generate `schema.json`
+from the schema's own source rather than guessing it:
+
+```bash
+schema-impact-map introspect --sqlite app.db --out ledger --write-config        # a .db file, read-only
+schema-impact-map introspect --ddl schema.sql --name shop --out ledger          # a DDL script, run in memory
+schema-impact-map introspect --atlas atlas.json --dialect mysql --out ledger   # Atlas output, any engine
+```
+
+For MySQL, PostgreSQL and the rest the document comes from
+`atlas schema inspect --url <url> --format '{{ json . }}'`; Atlas makes that connection,
+not this tool. A schema that lives only in migrations is a DDL script on stdin
+(`--ddl -`). `check` then lists the `*_id` columns no relation explains — fill
+`entities.yaml` and `rules.yaml` from what the code and the people say, never to make a
+finding disappear.
 
 ## Commands
 
@@ -91,7 +102,10 @@ Every edge carries `confidence` and `method`: `fk` 1.0, `sql_join` 0.9, `value_o
 
 - **Read-only.** Never edit the ledger, the SQL or the plan to make an impact disappear;
   report the impact and let the human decide.
-- **No database access.** The tool never connects to a database and never needs credentials.
+- **No database access.** The tool never connects to a database and never needs credentials:
+  `--sqlite` opens a file read-only, `--ddl` runs in memory, `--atlas` reads a document.
+  Atlas makes any real connection — the user runs it or hands you its output; never ask
+  for credentials yourself.
 - **Link, don't dump.** Give the user the summary (changed / affected / collisions / SQL)
   and the generated HTML path; paste only the few rows that matter.
 - **Missing ledger is a finding.** If there is no ledger for the schema under change, say

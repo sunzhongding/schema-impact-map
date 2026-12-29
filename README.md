@@ -64,21 +64,6 @@ open site/index.html
 No database is needed. The demo is generated from the synthetic files in
 [`examples/shop`](examples/shop).
 
-### From a SQLite file
-
-Already have a `.db`? Turn it into a ledger without a server or credentials — the file is
-opened read-only and only schema metadata is read:
-
-```bash
-schema-impact-map introspect --sqlite app.db --out ledger --write-config
-schema-impact-map check --data ledger
-schema-impact-map demo  --data ledger --out site
-```
-
-`--write-config` adds `schema-impact-map.yaml` (`dialect: sqlite`), `entities.yaml`,
-`rules.yaml` and an empty `sql/` next to `schema.json`; existing files are never overwritten.
-Views, virtual tables and composite foreign keys are reported as warnings and skipped.
-
 | Page | What it shows |
 |---|---|
 | `site/index.html` | interactive map: drag, zoom, search, fit |
@@ -86,6 +71,55 @@ Views, virtual tables and composite foreign keys are reported as warnings and sk
 | `site/impact-refund.html` | adding `shop.refunds.status`: collisions with existing status columns |
 
 ![Impact map](docs/impact.png)
+
+### From a database
+
+Three sources turn a real schema into a ledger, and none of them reads a row:
+
+```bash
+schema-impact-map introspect --sqlite app.db --out ledger --write-config
+schema-impact-map introspect --ddl schema.sql --name shop --out ledger
+schema-impact-map introspect --atlas atlas.json --dialect mysql --out ledger
+```
+
+| Source | Reads | Engines |
+|---|---|---|
+| `--sqlite` | a `.db` file, opened read-only | SQLite |
+| `--ddl` | a DDL script (or `-` for stdin), run in a temporary in-memory database | SQLite |
+| `--atlas` | the JSON of `atlas schema inspect --format '{{ json . }}'` (or `-` for stdin) | any engine Atlas supports |
+
+`--sqlite` and `--ddl` need no server and no credentials. For every other engine the
+bridge is [Atlas](https://atlasgo.io): it makes the connection and prints the schema as
+one document, so MySQL, PostgreSQL, SQL Server, Oracle and the rest need no driver here.
+
+```bash
+atlas schema inspect --url "mysql://user:pass@host:3306/shop" --format '{{ json . }}' > atlas.json
+schema-impact-map introspect --atlas atlas.json --dialect mysql --name shop --out ledger --write-config
+schema-impact-map check --data ledger
+schema-impact-map demo  --data ledger --out site
+```
+
+`--dialect` is the engine's [sqlglot](https://github.com/tobymao/sqlglot) dialect
+(`mysql`, `postgres`, ...): the document does not record it, and the ledger needs it to
+parse `sql/`. Every schema in an Atlas document becomes a database, so a PostgreSQL
+database with several schemas imports as several databases with the foreign keys
+between them kept.
+
+The document is not the whole truth, and the import does not pretend it is. A foreign
+key names its parent table but not its schema: a parent in another schema is resolved by
+name, and the relation carries a note saying so. A partial unique index looks like any
+other unique index, so its column is marked `unique`. Types are what Atlas prints — MySQL
+keeps sizes (`varchar(255)`), PostgreSQL does not (`character varying`).
+
+`--write-config` adds `schema-impact-map.yaml` (with the dialect), `entities.yaml`,
+`rules.yaml` and an empty `sql/` next to `schema.json`; existing files are never
+overwritten. Views and virtual tables are not imported; composite foreign keys are
+reported as warnings and skipped.
+
+Refresh with `--force` once the schema changes: the structure is regenerated and the
+diff *is* the schema change. Comments and row counts people wrote in `schema.json`
+survive for every table and column the refresh still finds; a comment the database
+itself provides wins over the old one.
 
 ## How it works
 
@@ -177,7 +211,7 @@ sql: sql
 - `sql/`: `.sql` files whose joins are parsed into field-level edges
 - `plans/`: YAML deltas for `schema-impact-map impact`
 
-`schema.json` can be written by hand or generated from a SQLite file with `introspect`;
+`schema.json` can be written by hand or generated from a database with `introspect`;
 `dialect` accepts anything [sqlglot](https://github.com/tobymao/sqlglot) understands
 (`mysql`, `postgres`, `sqlite`, `bigquery`, ...).
 
@@ -194,7 +228,9 @@ schema-impact-map plan   --diff origin/main...HEAD --data ledger --out plan.yaml
 schema-impact-map context --data ledger --for "crm.customers,shop.orders" --budget 1500
 schema-impact-map check  --data examples/shop
 schema-impact-map demo   --data examples/shop --out site
-schema-impact-map introspect --sqlite app.db --out ledger   # schema.json from a SQLite file
+schema-impact-map introspect --sqlite app.db --out ledger               # schema.json from a .db file
+schema-impact-map introspect --ddl schema.sql --name shop --out ledger  # or from a DDL script
+schema-impact-map introspect --atlas atlas.json --dialect mysql --out ledger   # or from an Atlas document
 schema-impact-map mcp    # serve the MCP tools over stdio
 ```
 
@@ -297,21 +333,27 @@ This is:
 This is not (yet):
 
 - a full data catalog or governance platform
-- a live database scanner — it reads a ledger; SQLite files can be introspected read-only, MySQL/PostgreSQL are on the roadmap
+- a live database scanner for every engine — SQLite is read directly (`--sqlite`,
+  `--ddl`); any other engine arrives through an Atlas inspection (`--atlas`), so this
+  tool holds no driver and no credentials
 - a runtime lineage tool — it reasons over schema + SQL text, not query logs
 - a complete SQL parser — complex/dynamic SQL should be added as test fixtures
 
 ## Multi-database roadmap
 
-The demo already models four databases and cross-database relations. The next steps:
+The demo already models four databases and cross-database relations. What has shipped:
 
 | Version | Scope |
 |---|---|
-| 0.1 | demo schema JSON, SQL files, entity map, impact map (released) |
-| 0.2 | MCP server + agent plugin for Claude Code, Codex, ZCode and WorkBuddy (released) |
-| 0.3 | SQLite introspection (`introspect --sqlite`) and `dialect: sqlite` (this release) |
-| 0.4 | MySQL + PostgreSQL introspection (read-only `information_schema`) |
-| 0.5 | value-overlap probing; a GitHub Action that posts an impact map on PRs |
+| 0.1 | demo schema JSON, SQL files, entity map, impact map |
+| 0.2 | MCP server + agent plugin for Claude Code, Codex, ZCode and WorkBuddy |
+| 0.3 | SQLite introspection (`introspect --sqlite`) and `dialect: sqlite` |
+| 0.4 | PR review: `impact --format md/json`, the `--fail-on` gate, a composite GitHub Action |
+| 0.5 | `plan --diff` (a plan from the migration) and `context` (the slice an agent needs) |
+| 0.6 | `introspect --ddl` (a DDL script) and `introspect --atlas` (any engine Atlas supports) |
+
+Not built yet: value-overlap probing (sampling values to find undeclared relationships)
+and connectors that read MySQL/PostgreSQL without Atlas.
 
 The qualified name is designed to grow from `database.table.column` to
 `instance.database.schema.table.column`; see [docs/design.md](docs/design.md).
@@ -322,7 +364,8 @@ The qualified name is designed to grow from `database.table.column` to
 - The tool never stores database credentials.
 - The generated HTML is self-contained (no CDN, no telemetry).
 - The map only contains schema names and declared relations, not row values.
-- SQLite introspection opens the file read-only and reads schema metadata only, no rows.
+- `introspect` reads schema metadata only, never rows: `--sqlite` opens the file
+  read-only, `--ddl` runs the script in memory, `--atlas` reads a document.
 
 ## Contributing
 
@@ -342,8 +385,8 @@ open site/index.html      # 交互地图
 open site/impact.html     # 影响高亮
 ```
 
-当前 v0.1 用 `examples/shop` 的合成数据，不连接任何真实数据库。后续会加
-MySQL/PostgreSQL 连接器和跨库值域探查。
+账本可以从真实的库生成：SQLite 文件或建表脚本用 `introspect --sqlite` / `--ddl`，
+其他数据库用 `--atlas` 读 Atlas 的导出。工具自己不存连接，也不读任何一行数据。
 
 ## License
 
