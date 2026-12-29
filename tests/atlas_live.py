@@ -70,10 +70,13 @@ def load_postgres(url: str, ddl: Path) -> None:
 def inspect(url: str) -> str:
     result = subprocess.run(
         ["atlas", "schema", "inspect", "--url", url, "--format", "{{ json . }}"],
-        check=True,
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        parts = urlsplit(url)
+        shown = url.replace(f":{unquote(parts.password or '')}@", ":***@", 1)
+        raise SystemExit(f"atlas could not inspect {shown}:\n{result.stderr.strip()}")
     return result.stdout
 
 

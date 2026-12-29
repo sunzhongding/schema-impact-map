@@ -70,7 +70,9 @@ jobs:
           python tests/atlas_live.py postgres "postgres://postgres:atlas@127.0.0.1:5432/shop" "$ATLAS_LIVE_DIR"
       - name: The reader handles what Atlas printed
         run: pytest tests/test_atlas.py -k live -v
+      # also on failure, so a capture Atlas printed before an error can be read
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: atlas-live
           path: ${{ env.ATLAS_LIVE_DIR }}

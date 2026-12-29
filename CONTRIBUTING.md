@@ -15,11 +15,10 @@ schema-impact-map check --data examples/shop
 
 ## Good first issues
 
-- add a MySQL connector (read-only `information_schema`)
-- add a PostgreSQL fixture and test
+- a connector that reads MySQL or PostgreSQL `information_schema` directly, without Atlas
 - add a MyBatis XML extractor
 - improve the map layout for wide tables
-- add a GitHub Action that comments an impact map on a PR
+- a value-overlap probe: sample values to find undeclared relationships
 
 ## Rules
 
@@ -27,6 +26,9 @@ schema-impact-map check --data examples/shop
 - Every new relation must carry `confidence`, `method` and evidence.
 - Add a test when changing graph orientation or impact semantics.
 - `schema-impact-map check` must pass before opening a PR.
+- The Atlas reader is pinned to documents Atlas really printed: add to
+  `tests/fixtures/atlas` only what `tests/atlas_live.py` captured, never a hand-written
+  document.
 
 ## Pull requests
 
