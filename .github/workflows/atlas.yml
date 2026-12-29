@@ -18,7 +18,6 @@ on:
 env:
   ATLAS_NO_ANON_TELEMETRY: "1"
   ATLAS_NO_UPDATE_NOTIFIER: "1"
-  ATLAS_LIVE_DIR: ${{ runner.temp }}/atlas-live
 
 jobs:
   live:
@@ -61,6 +60,9 @@ jobs:
             https://atlasbinaries.com/atlas/atlas-linux-amd64-latest
           chmod +x "$RUNNER_TEMP/atlas/atlas"
           echo "$RUNNER_TEMP/atlas" >> "$GITHUB_PATH"
+      # runner.temp is a step-level context; publish the path for the steps below
+      - name: Where the captures go
+        run: echo "ATLAS_LIVE_DIR=$RUNNER_TEMP/atlas-live" >> "$GITHUB_ENV"
       - name: Capture what Atlas prints for each engine
         run: |
           atlas version
