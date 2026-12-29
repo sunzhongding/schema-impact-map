@@ -11,6 +11,15 @@ Only the document is read. The layout handled here is the one Atlas prints
 today: ``{"schemas": [{"name", "tables"}]}``, each table carrying ``columns``,
 ``indexes``, ``primary_key`` and ``foreign_keys``. Anything else is reported as
 an error instead of being guessed at, so the file can be re-exported.
+
+The document is not the whole truth and this module does not pretend otherwise:
+
+* a foreign key names its parent table but not the parent's schema, so a parent
+  in another schema is found by name and the relation says so;
+* a partial unique index looks like any other unique index, so its column is
+  marked ``unique``;
+* types are what Atlas prints — MySQL keeps sizes (``varchar(255)``), PostgreSQL
+  does not (``character varying``).
 """
 
 from __future__ import annotations
@@ -85,13 +94,18 @@ def _columns(table: dict) -> list[dict]:
 
 
 def _relation(
-    key: dict, table: str, schema: str, database: str, tables: dict[str, dict],
+    key: dict,
+    table: str,
+    schema: str,
+    tables: dict[str, dict],
+    by_name: dict[str, list[str]],
+    name: str | None,
     warnings: list[str],
 ) -> dict | None:
     """One declared foreign key as a ledger relation.
 
-    ``schema`` is where Atlas found the tables, ``database`` is what the ledger
-    calls it; they differ only when the import renamed a single schema.
+    ``schema`` is where Atlas found the child table; ``name`` is what the ledger
+    calls a schema when the import renamed a single one.
     """
     columns = key.get("columns") or []
     if len(columns) != 1 or not isinstance(columns[0], str):
@@ -105,9 +119,19 @@ def _relation(
 
     parent = (key.get("references") or {}).get("table")
     qualified = f"{schema}.{parent}"
+    note = ""
     if qualified not in tables:
-        warnings.append(f"{table}: foreign key -> unknown table {parent}")
-        return None
+        elsewhere = by_name.get(parent, [])
+        if len(elsewhere) != 1:
+            how_many = "unknown table" if not elsewhere else f"{len(elsewhere)} tables named"
+            warnings.append(f"{table}: foreign key -> {how_many} {parent}; skipped")
+            return None
+        qualified = elsewhere[0]
+        note = f"references {parent} in another schema; {qualified} is the only table of that name"
+        warnings.append(f"{table}.{column}: foreign key -> {parent} has no schema in the document, "
+                        f"using {qualified}")
+    parent_schema, parent = qualified.split(".", 1)
+
     parent_columns = (key.get("references") or {}).get("columns") or []
     if not parent_columns:
         parent_columns = _primary_key(tables[qualified])
@@ -121,19 +145,14 @@ def _relation(
         )
         return None
 
-    note_parts = []
-    for action in ("update", "delete"):
-        rule = key.get(f"on_{action}")
-        if isinstance(rule, str) and rule and rule.upper() != "NO ACTION":
-            note_parts.append(f"on {action} {rule.lower()}")
     relation = {
-        "child": f"{database}.{table}.{column}",
-        "parent": f"{database}.{parent}.{parent_column}",
+        "child": f"{name or schema}.{table}.{column}",
+        "parent": f"{name or parent_schema}.{parent}.{parent_column}",
         "method": "ddl_fk",
         "confidence": 1.0,
     }
-    if note_parts:
-        relation["note"] = ", ".join(note_parts)
+    if note:
+        relation["note"] = note
     return relation
 
 
@@ -152,12 +171,14 @@ def read_atlas(
         raise DataError(f"{source} has {len(schemas)} schemas; a name needs exactly one")
 
     tables: dict[str, dict] = {}
+    by_name: dict[str, list[str]] = {}
     for schema in schemas:
         schema_name = schema.get("name")
         if not schema_name:
             raise DataError(f"{source}: a schema has no name")
         for table in schema.get("tables") or []:
             tables[f"{schema_name}.{table['name']}"] = table
+            by_name.setdefault(table["name"], []).append(f"{schema_name}.{table['name']}")
 
     warnings: list[str] = []
     relations: list[dict] = []
@@ -177,7 +198,7 @@ def read_atlas(
             imported.append(entry)
             for key in table.get("foreign_keys") or []:
                 relation = _relation(
-                    key, table["name"], schema_name, database, tables, warnings
+                    key, table["name"], schema_name, tables, by_name, name, warnings
                 )
                 if relation:
                     relations.append(relation)

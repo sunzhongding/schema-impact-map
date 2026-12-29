@@ -321,7 +321,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--out", type=Path, default=Path("."), help="directory that receives schema.json"
     )
     introspect.add_argument(
-        "--force", action="store_true", help="overwrite an existing schema.json"
+        "--force",
+        action="store_true",
+        help="overwrite an existing schema.json, keeping the comments and row counts in it",
     )
     introspect.add_argument(
         "--write-config",
