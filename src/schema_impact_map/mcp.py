@@ -102,24 +102,27 @@ def build_graph(data_dir: str = ".") -> dict:
         "ok": bool(graph["check"]["ok"]),
         "stats": _stats(graph),
         "errors": list(graph["check"]["errors"]),
+        "unresolved": graph["check"]["unresolved"],
     }
 
 
 def check(data_dir: str = ".") -> dict:
     """Validate the ledger before trusting an impact result.
 
-    Reports every declared relation that points at a missing column, every entity
-    member that does not exist, and every ``*_id`` column that no relation or
-    entity explains.
+    Reports every declared relation that points at a missing column and every
+    entity member that does not exist as ``errors``. Id columns that no relation,
+    entity or decision explains come back as ``unresolved``: one entry per column
+    name with its count, because one decision by name usually settles them all.
     """
     try:
         graph = build_from_dir(_data_dir(data_dir))
     except DataError as exc:
         return {"ok": False, "error": str(exc)}
-    errors = list(graph["check"]["errors"])
+    check = graph["check"]
     return {
-        "ok": not errors,
-        "errors": errors,
+        "ok": not check["errors"] and not check["orphans"],
+        "errors": list(check["errors"]),
+        "unresolved": check["unresolved"],
         "stats": _stats(graph),
     }
 

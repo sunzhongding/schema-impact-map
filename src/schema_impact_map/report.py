@@ -32,9 +32,18 @@ def _evidence(payload: dict, qualified: str) -> str:
             continue
         if best is None or edge["confidence"] > best["confidence"]:
             best = edge
-    if not best:
-        return "declared"
-    return f"{best['kind']} {best['confidence']:.2f} · {best['method']}"
+    if best:
+        return f"{best['kind']} {best['confidence']:.2f} · {best['method']}"
+    # no edge reaches it; a person may still have called it the same entity
+    for entity in payload["graph"].get("entities", []):
+        members = {
+            member["column"]
+            for member in entity.get("members", [])
+            if member.get("role") in {"canonical", "alias"}
+        }
+        if qualified in members and members & set(payload["changed"]):
+            return "same_entity 1.00 · human"
+    return "declared"
 
 
 def counts(payload: dict) -> dict:

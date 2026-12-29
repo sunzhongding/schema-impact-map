@@ -96,10 +96,29 @@ def _table_of(column_id: str) -> str:
     return column_id.split(":", 1)[-1].rsplit(".", 1)[0]
 
 
+def _fellows(graph: dict) -> dict[str, set[str]]:
+    """Columns a person called the same entity: canonical and aliases only.
+
+    A business key (``alternate_keys``) names the same entity with different
+    values, so a change to the key does not reach it.
+    """
+    fellows: dict[str, set[str]] = {}
+    for entity in graph.get("entities", []):
+        members = {
+            member["column"]
+            for member in entity.get("members", [])
+            if member.get("role") in {"canonical", "alias"}
+        }
+        for column in members:
+            fellows.setdefault(column, set()).update(members - {column})
+    return fellows
+
+
 def analyze(graph: dict, delta: dict) -> dict:
     changes = delta.get("changes") or {}
     changed: dict[str, dict] = {}
     proposed_edges: list[dict] = []
+    fellows = _fellows(graph)
 
     for item in changes.get("add_columns") or []:
         column = _add_column(
@@ -174,6 +193,10 @@ def analyze(graph: dict, delta: dict) -> dict:
                 continue
             other = edge["dst"] if edge["src"] == node_id else edge["src"]
             other_q = other.split(":", 1)[-1]
+            affected.add(other_q)
+            tables.add(other_q.rsplit(".", 1)[0])
+        # a human decision that two columns are the same entity carries impact too
+        for other_q in fellows.get(qualified, ()):
             affected.add(other_q)
             tables.add(other_q.rsplit(".", 1)[0])
         for statement in graph["statements"]:

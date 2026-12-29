@@ -25,10 +25,18 @@ DEFAULT_OUT = Path("site")
 
 def _build(data: Path) -> dict:
     graph = build_from_dir(data)
-    if not graph["check"]["ok"]:
-        for error in graph["check"]["errors"]:
+    check = graph["check"]
+    if check["errors"]:
+        for error in check["errors"]:
             print(f"  ! {error}", file=sys.stderr)
-        raise DataError(f"{len(graph['check']['errors'])} data check error(s)")
+        raise DataError(f"{len(check['errors'])} data check error(s)")
+    if not check["ok"]:
+        # undecided columns are a queue to work through, not a reason to hide the map
+        print(
+            f"  ! {len(check['orphans'])} id column(s) that no relation or decision explains, "
+            f"in {len(check['unresolved'])} names; `check` lists them, `propose` gathers evidence",
+            file=sys.stderr,
+        )
     return graph
 
 
@@ -90,15 +98,24 @@ def cmd_impact(args) -> int:
 
 
 def cmd_check(args) -> int:
-    graph = _build(args.data)
+    graph = build_from_dir(args.data)
     check = graph["check"]
     if check["ok"]:
         print(f"PASS: {len(graph['tables'])} tables, {len(graph['columns'])} columns, "
               f"{len(graph['edges'])} edges")
         return 0
-    print(f"FAIL: {len(check['errors'])} error(s)")
-    for error in check["errors"]:
-        print(f"  - {error}")
+    if check["errors"]:
+        print(f"FAIL: {len(check['errors'])} error(s)")
+        for error in check["errors"]:
+            print(f"  - {error}")
+    if check["orphans"]:
+        print(
+            f"FAIL: {len(check['orphans'])} unresolved id column(s) "
+            f"in {len(check['unresolved'])} name(s)"
+        )
+        for group in check["unresolved"]:
+            print(f"  ? {group['name']} x{group['count']}  ({', '.join(group['databases'])})")
+        print("  run `schema-impact-map propose --data <ledger>` for evidence on each name")
     return 1
 
 
