@@ -8,10 +8,11 @@ from pathlib import Path
 import yaml
 
 from . import __version__
+from .atlas import INSPECT_FORMAT, read_atlas
 from .build import build_from_dir
 from .context import build_context
 from .impact import analyze_file
-from .introspect import write_sqlite_ledger
+from .introspect import introspect_ddl, write_ledger, write_sqlite_ledger
 from .io import DataError, write_json
 from .plan import added_lines, derive_plan, git_diff
 from .render import write_html
@@ -126,16 +127,54 @@ def cmd_demo(args) -> int:
     return 0
 
 
-def cmd_introspect(args) -> int:
-    result = write_sqlite_ledger(
-        args.sqlite,
-        args.out,
-        database=args.name,
-        force=args.force,
-        write_config=args.write_config,
+def _read_source(path: Path) -> tuple[str, str]:
+    """Return ``(text, source)`` for a file, or for stdin when ``path`` is ``-``."""
+    if str(path) == "-":
+        return sys.stdin.read(), "stdin"
+    try:
+        return path.read_text(encoding="utf-8"), str(path)
+    except FileNotFoundError as exc:
+        raise DataError(f"file not found: {path}") from exc
+
+
+def _introspect(args) -> tuple[str, dict]:
+    if args.dialect and not args.atlas:
+        raise DataError("--dialect goes with --atlas; a SQLite source is always sqlite")
+    if args.sqlite:
+        result = write_sqlite_ledger(
+            args.sqlite,
+            args.out,
+            database=args.name,
+            force=args.force,
+            write_config=args.write_config,
+        )
+        return "sqlite", result
+    if args.ddl:
+        text, source = _read_source(args.ddl)
+        # stdin has no file stem to name the database after
+        database = args.name or ("" if str(args.ddl) == "-" else args.ddl.stem) or "main"
+        schema, warnings = introspect_ddl(text, database, source=source)
+        result = write_ledger(
+            schema, warnings, args.out, force=args.force, write_config=args.write_config
+        )
+        return "ddl", result
+    if not args.dialect:
+        raise DataError(
+            "pass --dialect with --atlas: the document does not say which engine "
+            "it came from (mysql, postgres, ...)"
+        )
+    text, source = _read_source(args.atlas)
+    schema, warnings = read_atlas(text, args.name, source=source)
+    result = write_ledger(
+        schema, warnings, args.out, args.dialect, force=args.force, write_config=args.write_config
     )
+    return "atlas", result
+
+
+def cmd_introspect(args) -> int:
+    kind, result = _introspect(args)
     print(
-        f"sqlite: {result['tables']} tables / {result['columns']} columns / "
+        f"{kind}: {result['tables']} tables / {result['columns']} columns / "
         f"{result['relations']} relations -> {result['schema']}"
     )
     for warning in result["warnings"]:
@@ -257,13 +296,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     introspect = sub.add_parser(
         "introspect",
-        help="generate schema.json from a SQLite file (read-only, no credentials)",
+        help="generate schema.json from a SQLite file, a DDL script or an Atlas inspection",
     )
-    introspect.add_argument(
-        "--sqlite", type=Path, required=True, help="SQLite file to read (opened read-only)"
+    source = introspect.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--sqlite", type=Path, help="SQLite file to read (opened read-only, no credentials)"
+    )
+    source.add_argument(
+        "--ddl", type=Path, help="SQLite DDL script to run in memory, or - for stdin"
+    )
+    source.add_argument(
+        "--atlas",
+        type=Path,
+        help=f"JSON written by `atlas schema inspect --format '{INSPECT_FORMAT}'`, "
+        "any engine Atlas supports, or - for stdin",
     )
     introspect.add_argument(
         "--name", help="database name used in qualified names (default: file stem)"
+    )
+    introspect.add_argument(
+        "--dialect", help="sqlglot dialect of an Atlas document (mysql, postgres, ...)"
     )
     introspect.add_argument(
         "--out", type=Path, default=Path("."), help="directory that receives schema.json"

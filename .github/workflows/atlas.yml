@@ -1,0 +1,74 @@
+name: atlas
+
+# The Atlas reader is only as good as the documents it was written against, so
+# every change to it is checked against real engines: start MySQL and PostgreSQL,
+# load tests/fixtures/atlas/*.sql, let Atlas inspect them and run the reader on
+# what Atlas printed. The captures are kept as an artifact for inspection.
+
+on:
+  push:
+    paths:
+      - src/schema_impact_map/atlas.py
+      - tests/test_atlas.py
+      - tests/atlas_live.py
+      - tests/fixtures/atlas/**
+      - .github/workflows/atlas.yml
+  workflow_dispatch:
+
+env:
+  ATLAS_NO_ANON_TELEMETRY: "1"
+  ATLAS_NO_UPDATE_NOTIFIER: "1"
+  ATLAS_LIVE_DIR: ${{ runner.temp }}/atlas-live
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: atlas
+          MYSQL_DATABASE: shop
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -patlas"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: atlas
+          POSTGRES_DB: shop
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]" cryptography pymysql "psycopg[binary]"
+      - name: Install Atlas
+        run: |
+          mkdir -p "$RUNNER_TEMP/atlas"
+          curl -sSf -o "$RUNNER_TEMP/atlas/atlas" \
+            https://atlasbinaries.com/atlas/atlas-linux-amd64-latest
+          chmod +x "$RUNNER_TEMP/atlas/atlas"
+          echo "$RUNNER_TEMP/atlas" >> "$GITHUB_PATH"
+      - name: Capture what Atlas prints for each engine
+        run: |
+          atlas version
+          python tests/atlas_live.py mysql "mysql://root:atlas@127.0.0.1:3306/shop" "$ATLAS_LIVE_DIR"
+          python tests/atlas_live.py postgres "postgres://postgres:atlas@127.0.0.1:5432/shop" "$ATLAS_LIVE_DIR"
+      - name: The reader handles what Atlas printed
+        run: pytest tests/test_atlas.py -k live -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atlas-live
+          path: ${{ env.ATLAS_LIVE_DIR }}
