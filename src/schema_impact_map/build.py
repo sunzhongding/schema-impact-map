@@ -4,7 +4,7 @@ import fnmatch
 from pathlib import Path
 
 from .io import DataError, load_json, load_yaml
-from .sql import parse_sql_files
+from .sql import parse_mappers, parse_sql_files
 
 CONFIG_FILE = "schema-impact-map.yaml"
 
@@ -57,6 +57,7 @@ class Builder:
         self.columns: dict[str, dict] = {}
         self.databases: dict[str, dict] = {}
         self.errors: list[str] = []
+        self.notes: list[str] = []
 
     # ---------------------------------------------------------------- load
 
@@ -313,7 +314,7 @@ class Builder:
 
     def check(self, tables: list[dict], entities: list[dict], edges: list[dict]) -> dict:
         errors = list(self.errors)
-        warnings: list[str] = []
+        warnings: list[str] = list(self.notes)
         members = {
             member["column"]
             for entity in entities
@@ -358,6 +359,27 @@ class Builder:
             "unresolved": _group_by_name(orphans),
         }
 
+    def _mapper_statements(self) -> list[dict]:
+        """What the mapper XML ``extract`` read touches, when the ledger has it."""
+        path = self.data_dir / self.config.get("mappers", "mappers.json")
+        if not path.exists():
+            return []
+        rendered = load_json(path).get("statements") or []
+        statements, unparsed, unknown = parse_mappers(
+            rendered, self.dialect, self.tables, self.default_database
+        )
+        if unparsed:
+            self.notes.append(
+                f"{len(unparsed)} mapper statement(s) no rendering of which parses here: "
+                f"{unparsed[0]}"
+            )
+        if unknown:
+            shown = ", ".join(sorted(unknown)[:5]) + (" ..." if len(unknown) > 5 else "")
+            self.notes.append(
+                f"{len(unknown)} table name(s) in the mapper XML that the ledger does not have: {shown}"
+            )
+        return statements
+
     # ---------------------------------------------------------------- build
 
     def build(self) -> dict:
@@ -369,6 +391,7 @@ class Builder:
             self.tables,
             self.default_database,
         )
+        statements += self._mapper_statements()
         relation_edges = self.build_relations(statements)
         entities, entity_edges = self.build_entities()
         edges = relation_edges + entity_edges

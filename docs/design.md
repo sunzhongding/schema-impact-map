@@ -16,7 +16,8 @@ small part of the second and third. The review gap is not "can we draw an ERD"; 
 ## Three layers
 
 ```
-ledger (source)         schema.json + entities.yaml + rules.yaml + decisions.yaml + sql/
+ledger (source)         schema.json + entities.yaml + rules.yaml + decisions.yaml
+                        + sql/ + mappers.json (from mapper XML)
       │
       ▼
 graph (derived)         nodes + edges + evidence

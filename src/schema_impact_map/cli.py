@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import yaml
@@ -13,7 +14,8 @@ from .build import CONFIG_FILE, build_from_dir
 from .context import build_context
 from .impact import analyze_file
 from .introspect import introspect_ddl, write_ledger, write_sqlite_ledger
-from .io import DataError, load_yaml, write_json
+from .io import DataError, load_json, load_yaml, write_json
+from .mybatis import read_mappers
 from .plan import added_lines, derive_plan, git_diff
 from .probe import DEFAULT_SAMPLE, DEFAULT_TIMEOUT, Probe
 from .propose import (
@@ -115,6 +117,8 @@ def cmd_impact(args) -> int:
 def cmd_check(args) -> int:
     graph = build_from_dir(args.data)
     check = graph["check"]
+    for warning in check["warnings"]:
+        print(f"  ! {warning}", file=sys.stderr)
     if check["ok"]:
         print(f"PASS: {len(graph['tables'])} tables, {len(graph['columns'])} columns, "
               f"{len(graph['edges'])} edges")
@@ -344,6 +348,48 @@ def cmd_propose(args) -> int:
     return 0
 
 
+def cmd_extract(args) -> int:
+    config_path = args.out / CONFIG_FILE
+    if not config_path.exists():
+        raise DataError(
+            f"{args.out} has no {CONFIG_FILE}; `introspect ... --out {args.out} --write-config` comes first"
+        )
+    config = load_yaml(config_path)
+    dialect = args.dialect or config.get("dialect")
+    if not dialect:
+        raise DataError("--dialect <dialect> is needed, here or in schema-impact-map.yaml")
+    statements, warnings, files = read_mappers(
+        args.mybatis, dialect, args.database or config.get("default_database")
+    )
+    if not statements:
+        raise DataError(f"no statement found under {args.mybatis}")
+
+    # one ledger can hold several mapper roots: this run replaces its own
+    root = args.mybatis.as_posix()
+    target = args.out / config.get("mappers", "mappers.json")
+    document = load_json(target) if target.exists() else {}
+    kept = [item for item in document.get("statements") or [] if item.get("root") != root]
+    for item in statements:
+        item["root"] = root
+    write_json(target, {"source": "mybatis", "statements": kept + statements})
+    if "mappers" not in config:
+        text = config_path.read_text(encoding="utf-8")
+        config_path.write_text(text.rstrip("\n") + f"\nmappers: {target.name}\n", encoding="utf-8")
+
+    kinds = Counter(item["kind"] for item in statements)
+    print(f"-> {target}: {len(statements)} statement(s) from {root}, {len(files)} mapper file(s)")
+    print("   " + ", ".join(f"{kind} {count}" for kind, count in sorted(kinds.items())))
+    unrendered = [item for item in statements if not item["sql"]]
+    partial = [item for item in statements if item["sql"] and item.get("unparsed")]
+    if unrendered:
+        print(f"  ! {len(unrendered)} render to no parseable SQL; `check` names them", file=sys.stderr)
+    if partial:
+        print(f"  ! {len(partial)} have a rendering that does not parse; the others were kept", file=sys.stderr)
+    for warning in warnings:
+        print(f"  ! {warning}", file=sys.stderr)
+    return 0
+
+
 def cmd_mcp(args) -> int:
     from .mcp import main as serve_mcp
 
@@ -462,6 +508,18 @@ def build_parser() -> argparse.ArgumentParser:
     propose_cmd.add_argument("--write", action="store_true",
                              help="add the new names to decisions.yaml, each with accept: false")
     propose_cmd.set_defaults(func=cmd_propose)
+
+    extract = sub.add_parser(
+        "extract", help="read the statements out of mapper XML into the ledger"
+    )
+    source = extract.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--mybatis", type=Path, help="a directory of MyBatis mapper XML, read only"
+    )
+    extract.add_argument("--out", type=Path, default=Path("ledger"), help="the ledger folder")
+    extract.add_argument("--dialect", help="SQL dialect (default: the ledger's)")
+    extract.add_argument("--database", help="the database these mappers talk to (default: the ledger's)")
+    extract.set_defaults(func=cmd_extract)
 
     sub.add_parser(
         "mcp",

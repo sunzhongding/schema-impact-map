@@ -48,6 +48,11 @@ schema-impact-map introspect --atlas atlas.json --dialect mysql --out ledger   #
 For MySQL, PostgreSQL and the rest the document comes from
 `atlas schema inspect --url <url> --format '{{ json . }}'`; Atlas makes that connection,
 not this tool. A schema that lives only in migrations is a DDL script on stdin
+For a Java project the statements come out of its mapper XML, read as text:
+`schema-impact-map extract --mybatis path/to/module --out ledger --database <its database>`.
+The user runs it against their checkout; it writes `mappers.json` in the ledger and nothing
+in the project. MyBatis-Plus is not read yet.
+
 (`--ddl -`). `check` then lists the `*_id` columns no relation explains, one line per
 column name. For an old schema with no foreign keys that list is long: `propose` queues the
 names with the keys they might hold and the evidence for each; `propose --write` drafts
@@ -61,6 +66,7 @@ the decision is the user's. Never write `accept: true` yourself, and never fill
 schema-impact-map check   --data <ledger>                      # validate the ledger
 schema-impact-map propose --data <ledger>                        # undecided names + candidates
 schema-impact-map propose --data <ledger> --for name --parent db.table.column
+schema-impact-map extract --mybatis <project dir> --out <ledger>   # statements out of mapper XML
 schema-impact-map context --data <ledger> --for "t1,t2" --budget 1500
 schema-impact-map impact  --data <ledger> --plan <plan.yaml> --format md
 schema-impact-map plan    --diff origin/main...HEAD --data <ledger> --out plan.yaml
@@ -74,7 +80,8 @@ did not write one.
 With the MCP server (`schema-impact-map mcp`) the same work is available as the tools
 `check`, `impact`, `render`, `build_graph`, `context` and `propose`. The `propose` tool
 reads the ledger only; sampling values (`propose --probe`) runs a client the user
-configured, so it is a command-line step for them.
+configured, so it is a command-line step for them — so is `extract`, which reads files
+outside the ledger.
 
 ## Plan format
 

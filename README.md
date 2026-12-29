@@ -224,6 +224,43 @@ takes the name out of the queue with the reason. The draft also keeps `columns`,
 `comment` and the candidates it saw; they are notes for the person reading it, not read by
 the tool.
 
+### From the code
+
+The other place a schema is described is the code. `extract` reads MyBatis mapper XML —
+as text, read-only, with no running application and no database — and turns every
+statement into what it touches: the tables it reads and writes, the columns it names, the
+joins it makes, and the file and line it lives on.
+
+```bash
+schema-impact-map extract --mybatis path/to/project --out ledger                        # all of it
+schema-impact-map extract --mybatis path/to/crm-server --out ledger --database dst_crm  # one module, its own database
+schema-impact-map check --data ledger
+```
+
+A MyBatis statement is not SQL until runtime: `<if>`, `<foreach>` and `<choose>` decide
+which fragments survive. `extract` follows MyBatis' own rules for `<include>`, `<trim>`,
+`<where>`, `<set>`, `<foreach>` and `<selectKey>`, and renders every statement twice —
+every condition true, then every condition false. Each rendering is parsed as it stands and
+what they touch is united; a statement none of whose renderings parse is named, never
+guessed at. The renderings live in `mappers.json`, written by the tool and by nobody else,
+so a refresh replaces them (a ledger can hold several roots, each replaced on its own):
+
+```text
+-> ledger/mappers.json: 2054 statement(s) from path/to/project, 306 mapper file(s)
+   delete 236, insert 344, select 1078, update 396
+  ! 6 render to no parseable SQL; `check` names them
+```
+
+From there the statements belong to the graph: a change to a column lists every mapper
+statement that names it, a join in a mapper is an edge with the file and line as evidence,
+and `context` returns the statements around a table. `check` also names what the code
+touches and the ledger lacks — tables in a database the ledger does not hold, or long
+gone — and the statements that render to nothing. `${...}` is substituted at runtime, so
+it resolves to no table and no column, and the statement says it has one.
+
+Not read yet: MyBatis-Plus (`BaseMapper`, `@TableName`, the wrapper builders) and the
+columns of a `resultMap`; for those, `sql/` is still written by hand.
+
 ## How it works
 
 ```
@@ -313,6 +350,7 @@ schema: schema.json
 entities: entities.yaml
 rules: rules.yaml
 decisions: decisions.yaml   # optional: drafted by `propose --write`
+mappers: mappers.json       # optional: written by `extract --mybatis`
 sql: sql
 probe:                      # optional: lets `propose --probe` sample values
   command: [mysql, --batch, --raw, --skip-column-names, -h, db, -u, me]
@@ -324,6 +362,7 @@ probe:                      # optional: lets `propose --probe` sample values
 - `rules.yaml`: `*_id` patterns and columns that are not relationships
 - `decisions.yaml`: one decision per column name, drafted by `propose --write`, counted
   with `accept: true`
+- `mappers.json`: the statements of a project's mapper XML as `extract` rendered them
 - `sql/`: `.sql` files whose joins are parsed into field-level edges
 - `plans/`: YAML deltas for `schema-impact-map impact`
 
@@ -351,6 +390,7 @@ schema-impact-map demo   --data examples/shop --out site
 schema-impact-map introspect --sqlite app.db --out ledger               # schema.json from a .db file
 schema-impact-map introspect --ddl schema.sql --name shop --out ledger  # or from a DDL script
 schema-impact-map introspect --atlas atlas.json --dialect mysql --out ledger   # or from an Atlas document
+schema-impact-map extract --mybatis path/to/project --out ledger  # statements out of mapper XML
 schema-impact-map mcp    # serve the MCP tools over stdio
 ```
 
@@ -462,6 +502,7 @@ This is not (yet):
   tool holds no driver and no credentials
 - a runtime lineage tool — it reasons over schema + SQL text, not query logs
 - a complete SQL parser — complex/dynamic SQL should be added as test fixtures
+- a reader for MyBatis-Plus or for SQL built in code — `extract` reads mapper XML only
 
 ## Multi-database roadmap
 
@@ -474,10 +515,11 @@ The demo already models four databases and cross-database relations. What has sh
 | 0.3 | SQLite introspection (`introspect --sqlite`) and `dialect: sqlite` |
 | 0.4 | PR review: `impact --format md/json`, the `--fail-on` gate, a composite GitHub Action |
 | 0.5 | `plan --diff` (a plan from the migration) and `context` (the slice an agent needs) |
-| 0.6 | `introspect --ddl` (a DDL script), `introspect --atlas` (any engine Atlas supports), and deciding by name: `propose`, the value-overlap probe, `decisions.yaml` |
+| 0.6 | `introspect --ddl` / `--atlas`, deciding by name (`propose`, the value-overlap probe, `decisions.yaml`), and `extract --mybatis` (statements out of mapper XML) |
 
 Not built yet: connectors that read MySQL/PostgreSQL without Atlas — the probe reads
-values through your own client, the schema still arrives through an Atlas document.
+values through your own client, the schema still arrives through an Atlas document — and
+a reader for MyBatis-Plus.
 
 The qualified name is designed to grow from `database.table.column` to
 `instance.database.schema.table.column`; see [docs/design.md](docs/design.md).
@@ -492,6 +534,7 @@ The qualified name is designed to grow from `database.table.column` to
   read-only, `--ddl` runs the script in memory, `--atlas` reads a document.
 - The probe holds no credentials either: it runs the client command you configured and
   reads back two counts. No value leaves the database.
+- `extract` reads mapper XML as text and executes nothing.
 
 ## Contributing
 
@@ -517,6 +560,9 @@ open site/impact.html     # 影响高亮
 旧库多半没有外键。`check` 按字段名列出还没交代关系的 id 列，`propose` 给出每个名字可能指向的键
 和证据；配好自己惯用的数据库客户端后，`--probe` 可以抽样让数据来分高下。`--write` 把这些名字
 起草成 `decisions.yaml`，每条都是 `accept: false`——关系由人来定，人点头的才算数。
+
+代码里的 SQL 也能进账本：`extract --mybatis <目录>` 只读地扫 MyBatis 的 mapper XML，把每条语句
+读写哪些表、用到哪些列、在哪个文件哪一行记下来；动态标签按 MyBatis 自己的规则渲染。
 
 ## License
 

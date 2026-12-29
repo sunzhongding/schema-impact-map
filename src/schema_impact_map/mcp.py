@@ -44,7 +44,9 @@ Workflow:
 `data_dir` points at a ledger folder: schema-impact-map.yaml + schema.json +
 entities.yaml + rules.yaml + sql/ (see examples/shop in the repository). When the user
 points at a SQLite file and there is no ledger yet, `introspect_sqlite` writes one from the
-file's schema metadata (read-only, no credentials).
+file's schema metadata (read-only, no credentials). Statements of a project's mapper XML
+arrive through `extract --mybatis` on the command line, which the user runs; no tool here
+reads outside the ledger.
 All tools read local files only; no database connection, no credentials, no uploads."""
 
 PLAN_HINT = (

@@ -2,6 +2,17 @@
 
 ## 0.6.0
 
+- `extract --mybatis <dir> --out ledger`: MyBatis mapper XML becomes statements of the
+  graph — the tables each statement reads and writes, the columns it names, its joins, and
+  its file and line. A statement is rendered with every condition true and then false, by
+  MyBatis' own rules for `<include>`, `<trim>`, `<where>`, `<set>`, `<foreach>` and
+  `<selectKey>`; each rendering is parsed as it stands, and a statement none of whose
+  renderings parse is named, not guessed at. `mappers.json` is the tool's alone and holds
+  several roots; `check` names the table names the code uses and the ledger lacks
+- a bare column is settled per SELECT scope, so one in a subquery belongs to the
+  subquery's table; the columns an INSERT names count; the bare columns of an UPDATE or a
+  DELETE belong to the table they write
+- `check` prints its warnings
 - deciding by name: an alias or an ignore rule may be a glob (`*.customer_id`,
   `crm.*.user_id`), and `decisions.yaml` holds one decision per column name — `alias_of`
   makes every column the pattern reaches an alias of that key, `ignore` takes the name out

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.shop.OrderMapper">
+
+  <!-- a commented-out statement must not count: <select id="old">SELECT 1</select> -->
+
+  <sql id="columns">o.id, o.customer_id, o.status, o.total_amount</sql>
+
+  <select id="find" resultType="Order">
+    SELECT <include refid="columns"/>
+    FROM orders o
+    <where>
+      <if test="status != null">AND o.status = #{status}</if>
+      <if test="customer != null">AND o.customer_id = #{customer,jdbcType=BIGINT}</if>
+    </where>
+    ORDER BY o.placed_at DESC
+  </select>
+
+  <select id="byStatuses" resultType="long">
+    SELECT id FROM orders
+    WHERE status IN
+    <foreach collection="statuses" item="s" open="(" separator="," close=")">#{s}</foreach>
+      AND total_amount &gt; #{min}
+  </select>
+
+  <select id="detail">
+    SELECT o.id, c.name
+    FROM orders o JOIN customers c ON c.id = o.customer_id
+    <choose>
+      <when test="withAgent">JOIN order_agents a ON a.order_id = o.id</when>
+      <otherwise>LEFT JOIN order_agents a ON a.order_id = o.id</otherwise>
+    </choose>
+    WHERE <![CDATA[ o.total_amount < #{max} ]]>
+  </select>
+
+  <select id="elsewhere">SELECT id FROM warehouse_slots</select>
+
+  <select id="anywhere">SELECT COUNT(*) FROM ${table} WHERE id = #{id}</select>
+
+  <insert id="add" useGeneratedKeys="true" keyProperty="id">
+    <selectKey resultType="long" order="AFTER">SELECT LAST_INSERT_ID()</selectKey>
+    INSERT INTO orders (customer_id, status, total_amount)
+    VALUES (#{customerId}, #{status}, #{total})
+  </insert>
+
+  <insert id="addAll">
+    INSERT INTO orders (customer_id, status, total_amount) VALUES
+    <foreach collection="list" item="o" separator=",">(#{o.customerId}, #{o.status}, #{o.total})</foreach>
+  </insert>
+
+  <update id="touch">
+    UPDATE orders
+    <trim prefix="SET" suffixOverrides=",">
+      <if test="status != null">status = #{status},</if>
+      <if test="bump">total_amount = total_amount + 1,</if>
+    </trim>
+    WHERE id = #{id}
+  </update>
+
+  <update id="pick">
+    UPDATE orders
+    <set>
+      <if test="a">status = 'new'</if>
+      <if test="b">, total_amount = 0</if>
+    </set>
+    WHERE id = #{id}
+  </update>
+
+  <select id="nothing">SELECT id FROM orders WHERE <if test="never">id = </if></select>
+
+  <delete id="purge">
+    DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE status = #{status})
+  </delete>
+</mapper>
