@@ -258,8 +258,68 @@ touches and the ledger lacks — tables in a database the ledger does not hold, 
 gone — and the statements that render to nothing. `${...}` is substituted at runtime, so
 it resolves to no table and no column, and the statement says it has one.
 
-Not read yet: MyBatis-Plus (`BaseMapper`, `@TableName`, the wrapper builders) and the
-columns of a `resultMap`; for those, `sql/` is still written by hand.
+Not read yet: the columns of a `resultMap`; for those, `sql/` is still written by hand.
+
+### From Java
+
+MyBatis-Plus needs no XML: an entity says its table, a mapper says its entity, and the
+statements are Java. `extract --java` reads it as text — nothing is loaded or compiled:
+
+```bash
+schema-impact-map extract --java path/to/project --out ledger --datasource crm=dst_crm --datasource customer=dst_customer
+schema-impact-map check --data ledger
+```
+
+```text
+-> ledger/java.json: 112 entities, 0 references, 2594 statement(s) from path/to/project, 5964 Java file(s)
+   delete 6, insert 86, select 1907, update 595
+```
+
+| In the code | Becomes |
+|---|---|
+| `@TableName("crm_clue")`, `@TableField("p_id")`, `@TableId` | an entity and its columns; a bare field is its name in snake case; a base class under the root is inherited |
+| `interface ClueMapper extends BaseMapper<Clue>`, `ServiceImpl<ClueMapper, Clue>` | the mapper's entity, so `clueMapper.insert(x)` and `baseMapper.updateById(x)` touch its table and columns |
+| `@DS(Database.DST_CRM)` | the datasource a mapper talks to — a logical name, see below |
+| `lambdaQuery().eq(Clue::getCustomerId, id)`, `.set(Clue::getBizType, t)` | one statement per column the wrapper names |
+| `@Select("...")` on a mapper method | a rendering, like a mapper XML statement |
+
+A getter reference is a column only inside a statement that holds a wrapper, and only
+when its class is a known entity: `Order::getId` in a stream is not a column. `@DS` names
+a *datasource*, not a database — the mapping lives in configuration the tool does not
+read, so the ledger holds it (`--datasource crm=dst_crm`, kept in `java.json`), and a
+name without one is reported. A base class the tree does not hold (a shared `BaseDO` from
+a jar) contributes no fields: `check` names the entities that extend it, and the columns
+the code maps but the ledger lacks.
+
+### Declare a reference on the field
+
+For a project that starts clean, the one place a relationship is written down can be the
+field that holds the key:
+
+```java
+@TableName(value = "crm_clue", schema = "dst_crm")
+public class Clue extends BaseDO {
+    @References("dst_crm.customer_info.id")     // the key this field holds
+    private Long customerId;
+
+    /** the account that owns it
+     * @references dst_user.c_account.id */
+    private Long ownerId;
+}
+```
+
+It is a foreign key that lives in the code instead of the DDL: nothing to enforce at
+runtime, free to move to another engine, reviewed with the field. `extract --java` turns
+every one into an edge with the file and line as evidence, and `check` fails when one
+points at a column the ledger does not have — the typo guard a string in an annotation
+otherwise lacks. Write it on the entity, never on a DTO (`check` says so), and name the
+database: services own one database each, and a cross-database reference is the point.
+The annotation is yours to name (`--annotation Ref`). Polymorphic pairs and composite keys
+still go in `decisions.yaml`.
+
+With `require_declaration: true` in `schema-impact-map.yaml`, `check` also names every
+join in code between columns no declaration explains — the gate that keeps a new project's
+declarations complete.
 
 ## How it works
 
@@ -351,6 +411,9 @@ entities: entities.yaml
 rules: rules.yaml
 decisions: decisions.yaml   # optional: drafted by `propose --write`
 mappers: mappers.json       # optional: written by `extract --mybatis`
+java: java.json             # optional: written by `extract --java`
+datasources: {crm: dst_crm} # optional: the logical names @DS uses, as databases
+require_declaration: false  # optional: true names every join no declaration explains
 sql: sql
 probe:                      # optional: lets `propose --probe` sample values
   command: [mysql, --batch, --raw, --skip-column-names, -h, db, -u, me]
@@ -363,6 +426,7 @@ probe:                      # optional: lets `propose --probe` sample values
 - `decisions.yaml`: one decision per column name, drafted by `propose --write`, counted
   with `accept: true`
 - `mappers.json`: the statements of a project's mapper XML as `extract` rendered them
+- `java.json`: the entities, the `@References` and the statements `extract --java` read
 - `sql/`: `.sql` files whose joins are parsed into field-level edges
 - `plans/`: YAML deltas for `schema-impact-map impact`
 
@@ -391,6 +455,7 @@ schema-impact-map introspect --sqlite app.db --out ledger               # schema
 schema-impact-map introspect --ddl schema.sql --name shop --out ledger  # or from a DDL script
 schema-impact-map introspect --atlas atlas.json --dialect mysql --out ledger   # or from an Atlas document
 schema-impact-map extract --mybatis path/to/project --out ledger  # statements out of mapper XML
+schema-impact-map extract --java path/to/project --out ledger --datasource crm=dst_crm   # MyBatis-Plus
 schema-impact-map mcp    # serve the MCP tools over stdio
 ```
 
@@ -502,7 +567,7 @@ This is not (yet):
   tool holds no driver and no credentials
 - a runtime lineage tool — it reasons over schema + SQL text, not query logs
 - a complete SQL parser — complex/dynamic SQL should be added as test fixtures
-- a reader for MyBatis-Plus or for SQL built in code — `extract` reads mapper XML only
+- a reader for SQL built in code beyond MyBatis (`<if>` in XML, `lambdaQuery()` in Java)
 
 ## Multi-database roadmap
 
@@ -515,11 +580,10 @@ The demo already models four databases and cross-database relations. What has sh
 | 0.3 | SQLite introspection (`introspect --sqlite`) and `dialect: sqlite` |
 | 0.4 | PR review: `impact --format md/json`, the `--fail-on` gate, a composite GitHub Action |
 | 0.5 | `plan --diff` (a plan from the migration) and `context` (the slice an agent needs) |
-| 0.6 | `introspect --ddl` / `--atlas`, deciding by name (`propose`, the value-overlap probe, `decisions.yaml`), and `extract --mybatis` (statements out of mapper XML) |
+| 0.6 | `introspect --ddl` / `--atlas`, deciding by name (`propose`, the value-overlap probe, `decisions.yaml`), and `extract` (`--mybatis` mapper XML, `--java` MyBatis-Plus and `@References`) |
 
 Not built yet: connectors that read MySQL/PostgreSQL without Atlas — the probe reads
-values through your own client, the schema still arrives through an Atlas document — and
-a reader for MyBatis-Plus.
+values through your own client, and the schema still arrives through an Atlas document.
 
 The qualified name is designed to grow from `database.table.column` to
 `instance.database.schema.table.column`; see [docs/design.md](docs/design.md).
@@ -534,7 +598,7 @@ The qualified name is designed to grow from `database.table.column` to
   read-only, `--ddl` runs the script in memory, `--atlas` reads a document.
 - The probe holds no credentials either: it runs the client command you configured and
   reads back two counts. No value leaves the database.
-- `extract` reads mapper XML as text and executes nothing.
+- `extract` reads mapper XML and Java as text and executes nothing.
 
 ## Contributing
 
@@ -563,6 +627,9 @@ open site/impact.html     # 影响高亮
 
 代码里的 SQL 也能进账本：`extract --mybatis <目录>` 只读地扫 MyBatis 的 mapper XML，把每条语句
 读写哪些表、用到哪些列、在哪个文件哪一行记下来；动态标签按 MyBatis 自己的规则渲染。
+MyBatis-Plus 用 `extract --java <目录>`：实体对到表和字段，条件构造器和 Mapper 的内置方法各记成
+一条语句。新项目可以在持有外键的字段上写 `@References("库.表.列")` 声明关系——不进建表语句、
+能跟着代码迁库，`check` 会核对它指向的列存不存在。
 
 ## License
 

@@ -4,7 +4,7 @@ import fnmatch
 from pathlib import Path
 
 from .io import DataError, load_json, load_yaml
-from .sql import parse_mappers, parse_sql_files
+from .sql import Resolver, parse_code, parse_sql_files
 
 CONFIG_FILE = "schema-impact-map.yaml"
 
@@ -58,6 +58,7 @@ class Builder:
         self.databases: dict[str, dict] = {}
         self.errors: list[str] = []
         self.notes: list[str] = []
+        self.annotations: list[dict] = []      # @References the Java reader found
 
     # ---------------------------------------------------------------- load
 
@@ -148,26 +149,33 @@ class Builder:
         if not existing:
             relations[key] = incoming
             return
-        # keep the strongest evidence per child->parent and merge the methods
+        # one edge per pair: the stronger kind names it, and every method and
+        # every evidence seen for the pair stays on it
+        methods = existing["method"].split("+")
+        if method not in methods:
+            methods.append(method)
+        previous = existing["evidence"]
         if _edge_priority(kind) > _edge_priority(existing["kind"]):
-            existing.update(incoming)
-        elif kind == "fk" and "sql_join" not in existing["method"]:
-            existing["method"] = f"{existing['method']}+sql_join"
-            existing["confidence"] = 1.0
-        elif kind == "join" and existing["kind"] == "fk":
-            existing["confidence"] = 1.0
-            if "sql_join" not in existing["method"]:
-                existing["method"] = f"{existing['method']}+sql_join"
-        evidence = existing.get("evidence")
-        if evidence and isinstance(evidence, list):
-            if incoming["evidence"] and incoming["evidence"] not in evidence:
-                evidence.append(incoming["evidence"])
-        elif evidence and incoming["evidence"]:
-            existing["evidence"] = [evidence, incoming["evidence"]]
-        elif incoming["evidence"]:
-            existing["evidence"] = incoming["evidence"]
+            existing.update({"kind": kind, "confidence": confidence})
+        elif kind == existing["kind"]:
+            existing["confidence"] = max(existing["confidence"], confidence)
+        existing["method"] = "+".join(methods)
+        if incoming["evidence"]:
+            merged = []
+            for item in (previous, incoming["evidence"]):
+                for one in (item if isinstance(item, list) else [item]) if item else []:
+                    if one not in merged:
+                        merged.append(one)
+            existing["evidence"] = merged[0] if len(merged) == 1 else merged
 
-    def build_relations(self, statements: list[dict]) -> list[dict]:
+    def _qualified(self, name: str) -> str | None:
+        """``table.column`` or ``database.table.column`` as the ledger spells it."""
+        table, column = name.rsplit(".", 1)
+        resolved = Resolver(self.tables, self.default_database).resolve_name(table)
+        qualified = f"{resolved}.{column}" if resolved else None
+        return qualified if qualified in self.columns else None
+
+    def build_relations(self, statements: list[dict], annotations: list[dict] = ()) -> list[dict]:
         relations: dict[tuple[str, str], dict] = {}
 
         for raw in self.schema.get("relations", []):
@@ -180,6 +188,20 @@ class Builder:
                 method=raw.get("method", "declared"),
                 evidence={"file": "schema.json", "snippet": raw.get("note", "")},
             )
+
+        # a reference declared on a field: a foreign key that lives in the code
+        for note in annotations:
+            where = f"{note['file']}:{note['line']}"
+            child, parent = self._qualified(note["child"]), self._qualified(note["parent"])
+            if not child:
+                self.errors.append(f"@References in {where} sits on a column the ledger does not have: {note['child']}")
+            if not parent:
+                self.errors.append(f"@References in {where} points at a column the ledger does not have: {note['parent']}")
+            if child and parent:
+                self._add_relation(
+                    relations, child, parent, kind="fk", confidence=1.0, method="annotation",
+                    evidence={"file": where, "snippet": note["snippet"]},
+                )
 
         for statement in statements:
             for join in statement.get("joins", []):
@@ -326,6 +348,18 @@ class Builder:
                 related.add(edge["src"].split(":", 1)[-1])
                 related.add(edge["dst"].split(":", 1)[-1])
 
+        if self.config.get("require_declaration"):
+            # the gate for a project that declares every reference: a join is
+            # evidence of a relationship, not its declaration
+            bare = [e for e in edges if e["kind"] == "join"]
+            if bare:
+                first = bare[0]
+                where = first["evidence"].get("file", "") if isinstance(first["evidence"], dict) else ""
+                warnings.append(
+                    f"{len(bare)} join(s) in code between columns no declaration explains "
+                    f"(the first: {first['src'].split(':', 1)[-1]} -> {first['dst'].split(':', 1)[-1]} {where})"
+                )
+
         ignored = self._ignore_rules()
         patterns = self.rules.get("relation_patterns") or ["*_id"]
         orphans = []
@@ -359,25 +393,42 @@ class Builder:
             "unresolved": _group_by_name(orphans),
         }
 
-    def _mapper_statements(self) -> list[dict]:
-        """What the mapper XML ``extract`` read touches, when the ledger has it."""
-        path = self.data_dir / self.config.get("mappers", "mappers.json")
-        if not path.exists():
-            return []
-        rendered = load_json(path).get("statements") or []
-        statements, unparsed, unknown = parse_mappers(
-            rendered, self.dialect, self.tables, self.default_database
-        )
-        if unparsed:
-            self.notes.append(
-                f"{len(unparsed)} mapper statement(s) no rendering of which parses here: "
-                f"{unparsed[0]}"
+    def _code_statements(self) -> list[dict]:
+        """What the code touches, when ``extract`` read it: mapper XML, then Java."""
+        statements: list[dict] = []
+        for key, default in (("mappers", "mappers.json"), ("java", "java.json")):
+            path = self.data_dir / self.config.get(key, default)
+            if not path.exists():
+                continue
+            document = load_json(path)
+            datasources = None
+            if key == "java":
+                datasources = {**(self.config.get("datasources") or {}), **(document.get("datasources") or {})}
+                self.annotations = document.get("relations") or []
+                unmapped = sorted(name for name, database in datasources.items() if not database)
+                if unmapped:
+                    self.notes.append(
+                        "@DS names a datasource with no database in the ledger, its tables resolve "
+                        f"by name alone: {', '.join(unmapped)} (`extract --datasource <name>=<database>`)"
+                    )
+            found, unparsed, unknown, unknown_columns = parse_code(
+                document.get("statements") or [], self.dialect, self.tables, self.default_database,
+                datasources, source="mapper" if key == "mappers" else "java",
             )
-        if unknown:
-            shown = ", ".join(sorted(unknown)[:5]) + (" ..." if len(unknown) > 5 else "")
-            self.notes.append(
-                f"{len(unknown)} table name(s) in the mapper XML that the ledger does not have: {shown}"
-            )
+            if unparsed:
+                self.notes.append(
+                    f"{len(unparsed)} statement(s) in {path.name} render to nothing that parses here: "
+                    f"{unparsed[0]}"
+                )
+            if unknown:
+                shown = ", ".join(sorted(unknown)[:5]) + (" ..." if len(unknown) > 5 else "")
+                self.notes.append(f"{len(unknown)} table name(s) in {path.name} that the ledger does not have: {shown}")
+            if unknown_columns:
+                shown = ", ".join(sorted(unknown_columns)[:5]) + (" ..." if len(unknown_columns) > 5 else "")
+                self.notes.append(
+                    f"{len(unknown_columns)} column(s) the code maps that the ledger does not have: {shown}"
+                )
+            statements += found
         return statements
 
     # ---------------------------------------------------------------- build
@@ -391,8 +442,8 @@ class Builder:
             self.tables,
             self.default_database,
         )
-        statements += self._mapper_statements()
-        relation_edges = self.build_relations(statements)
+        statements += self._code_statements()
+        relation_edges = self.build_relations(statements, self.annotations)
         entities, entity_edges = self.build_entities()
         edges = relation_edges + entity_edges
 

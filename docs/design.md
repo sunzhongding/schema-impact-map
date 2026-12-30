@@ -17,7 +17,7 @@ small part of the second and third. The review gap is not "can we draw an ERD"; 
 
 ```
 ledger (source)         schema.json + entities.yaml + rules.yaml + decisions.yaml
-                        + sql/ + mappers.json (from mapper XML)
+                        + sql/ + mappers.json (from mapper XML) + java.json (from Java)
       │
       ▼
 graph (derived)         nodes + edges + evidence
@@ -87,6 +87,17 @@ The thresholds are loose on purpose. Old data is rarely clean, so nine sampled v
 ten being keys still proposes the candidate, and the sentence says how many disagree. A
 candidate that finds at least half while every other finds nothing is proposed as the only
 one worth a look.
+
+## A reference declared on the field
+
+For a project that starts clean the decision has a better home than a ledger file: the
+field that holds the key. `@References("db.table.column")` is what a foreign key says,
+without being in the DDL — portable to another engine, free at runtime, reviewed with the
+field. The tool reads it like any other source (`extract --java`), makes it an edge with
+the file and line as evidence, and fails `check` when it names a column the ledger does
+not have. A string in an annotation has no compiler behind it; the ledger is that compiler.
+`require_declaration` turns the same graph into a gate: a join in code that no declaration
+explains is named, so the declarations stay complete from the first day.
 
 ## Impact algorithm (v0.1)
 

@@ -15,6 +15,7 @@ from .context import build_context
 from .impact import analyze_file
 from .introspect import introspect_ddl, write_ledger, write_sqlite_ledger
 from .io import DataError, load_json, load_yaml, write_json
+from .java import read_java
 from .mybatis import read_mappers
 from .plan import added_lines, derive_plan, git_diff
 from .probe import DEFAULT_SAMPLE, DEFAULT_TIMEOUT, Probe
@@ -358,33 +359,60 @@ def cmd_extract(args) -> int:
     dialect = args.dialect or config.get("dialect")
     if not dialect:
         raise DataError("--dialect <dialect> is needed, here or in schema-impact-map.yaml")
-    statements, warnings, files = read_mappers(
-        args.mybatis, dialect, args.database or config.get("default_database")
-    )
-    if not statements:
-        raise DataError(f"no statement found under {args.mybatis}")
-
-    # one ledger can hold several mapper roots: this run replaces its own
-    root = args.mybatis.as_posix()
-    target = args.out / config.get("mappers", "mappers.json")
+    # one ledger can hold several roots: this run replaces its own
+    root = (args.mybatis or args.java).as_posix()
+    key, default = ("mappers", "mappers.json") if args.mybatis else ("java", "java.json")
+    target = args.out / config.get(key, default)
     document = load_json(target) if target.exists() else {}
-    kept = [item for item in document.get("statements") or [] if item.get("root") != root]
-    for item in statements:
-        item["root"] = root
-    write_json(target, {"source": "mybatis", "statements": kept + statements})
-    if "mappers" not in config:
-        text = config_path.read_text(encoding="utf-8")
-        config_path.write_text(text.rstrip("\n") + f"\nmappers: {target.name}\n", encoding="utf-8")
+    kept = {item["root"] for item in document.get("statements") or []} - {root}
+    document = {name: [item for item in items if item.get("root") in kept]
+                for name, items in document.items() if isinstance(items, list)}
+    document.setdefault("source", "mybatis" if args.mybatis else "java")
 
-    kinds = Counter(item["kind"] for item in statements)
-    print(f"-> {target}: {len(statements)} statement(s) from {root}, {len(files)} mapper file(s)")
+    if args.mybatis:
+        statements, warnings, files = read_mappers(
+            args.mybatis, dialect, args.database or config.get("default_database")
+        )
+        if not statements:
+            raise DataError(f"no statement found under {args.mybatis}")
+        for item in statements:
+            item["root"] = root
+        document["statements"] = document.get("statements") or []
+        document["statements"] += statements
+        write_json(target, document)
+        kinds = Counter(item["kind"] for item in statements)
+        print(f"-> {target}: {len(statements)} statement(s) from {root}, {len(files)} mapper file(s)")
+        unrendered = [item for item in statements if not item["sql"]]
+        partial = [item for item in statements if item["sql"] and item.get("unparsed")]
+        if unrendered:
+            print(f"  ! {len(unrendered)} render to no parseable SQL; `check` names them", file=sys.stderr)
+        if partial:
+            print(f"  ! {len(partial)} have a rendering that does not parse; the others were kept", file=sys.stderr)
+    else:
+        mapping = dict(document.get("datasources") or {})
+        for name, database in (config.get("datasources") or {}).items():
+            mapping.setdefault(name, database)
+        for pair in args.datasource or ():
+            name, _, database = pair.partition("=")
+            if not name or not database:
+                raise DataError(f"--datasource takes <name>=<database>, got {pair!r}")
+            mapping[name] = database
+        result = read_java(args.java, reference=args.annotation, datasources=mapping)
+        for section in ("entities", "relations", "statements"):
+            for item in result[section]:
+                item["root"] = root
+            document[section] = document.get(section) or []
+            document[section] += result[section]
+        document["datasources"] = {**mapping, **{name: mapping.get(name, "") for name in result["datasources"]}}
+        warnings = result["warnings"]
+        write_json(target, document)
+        kinds = Counter(item["kind"] for item in result["statements"])
+        print(f"-> {target}: {len(result['entities'])} entities, {len(result['relations'])} references, "
+              f"{len(result['statements'])} statement(s) from {root}, {result['files']} Java file(s)")
     print("   " + ", ".join(f"{kind} {count}" for kind, count in sorted(kinds.items())))
-    unrendered = [item for item in statements if not item["sql"]]
-    partial = [item for item in statements if item["sql"] and item.get("unparsed")]
-    if unrendered:
-        print(f"  ! {len(unrendered)} render to no parseable SQL; `check` names them", file=sys.stderr)
-    if partial:
-        print(f"  ! {len(partial)} have a rendering that does not parse; the others were kept", file=sys.stderr)
+    if key not in config:
+        text = config_path.read_text(encoding="utf-8")
+        config_path.write_text(text.rstrip("\n") + f"\n{key}: {target.name}\n", encoding="utf-8")
     for warning in warnings:
         print(f"  ! {warning}", file=sys.stderr)
     return 0
@@ -516,9 +544,19 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument(
         "--mybatis", type=Path, help="a directory of MyBatis mapper XML, read only"
     )
+    source.add_argument(
+        "--java", type=Path, help="a directory of Java sources, read only: MyBatis-Plus entities, mappers, wrappers"
+    )
     extract.add_argument("--out", type=Path, default=Path("ledger"), help="the ledger folder")
     extract.add_argument("--dialect", help="SQL dialect (default: the ledger's)")
     extract.add_argument("--database", help="the database these mappers talk to (default: the ledger's)")
+    extract.add_argument(
+        "--datasource", action="append",
+        help="with --java: <name>=<database> for a logical @DS name (repeatable)",
+    )
+    extract.add_argument(
+        "--annotation", default="References", help="the annotation that declares a reference (default: References)"
+    )
     extract.set_defaults(func=cmd_extract)
 
     sub.add_parser(

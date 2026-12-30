@@ -48,10 +48,12 @@ schema-impact-map introspect --atlas atlas.json --dialect mysql --out ledger   #
 For MySQL, PostgreSQL and the rest the document comes from
 `atlas schema inspect --url <url> --format '{{ json . }}'`; Atlas makes that connection,
 not this tool. A schema that lives only in migrations is a DDL script on stdin
-For a Java project the statements come out of its mapper XML, read as text:
-`schema-impact-map extract --mybatis path/to/module --out ledger --database <its database>`.
-The user runs it against their checkout; it writes `mappers.json` in the ledger and nothing
-in the project. MyBatis-Plus is not read yet.
+For a Java project the statements come out of its code, read as text:
+`schema-impact-map extract --mybatis path/to/module --out ledger --database <its database>`
+for mapper XML, `extract --java path/to/project --out ledger --datasource <name>=<database>`
+for MyBatis-Plus (entities, mappers, wrappers) and for `@References("db.table.column")` on
+entity fields, which become edges. The user runs it against their checkout; it writes
+`mappers.json` / `java.json` in the ledger and nothing in the project.
 
 (`--ddl -`). `check` then lists the `*_id` columns no relation explains, one line per
 column name. For an old schema with no foreign keys that list is long: `propose` queues the
@@ -67,6 +69,7 @@ schema-impact-map check   --data <ledger>                      # validate the le
 schema-impact-map propose --data <ledger>                        # undecided names + candidates
 schema-impact-map propose --data <ledger> --for name --parent db.table.column
 schema-impact-map extract --mybatis <project dir> --out <ledger>   # statements out of mapper XML
+schema-impact-map extract --java <project dir> --out <ledger>      # MyBatis-Plus and @References
 schema-impact-map context --data <ledger> --for "t1,t2" --budget 1500
 schema-impact-map impact  --data <ledger> --plan <plan.yaml> --format md
 schema-impact-map plan    --diff origin/main...HEAD --data <ledger> --out plan.yaml

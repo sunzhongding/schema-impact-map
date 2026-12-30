@@ -13,6 +13,22 @@
   subquery's table; the columns an INSERT names count; the bare columns of an UPDATE or a
   DELETE belong to the table they write
 - `check` prints its warnings
+- `extract --java <dir> --out ledger`: a Java project as MyBatis-Plus sees it, read as
+  text — `@TableName` / `@TableField` / `@TableId` map an entity and its columns (a base
+  class under the root is inherited), `BaseMapper<Entity>` and `ServiceImpl<Mapper,
+  Entity>` say which table the built-in calls touch, `lambdaQuery().eq(Entity::getField,
+  ...)` is a statement per column, `@Select` on a method is a rendering. `@DS` names a
+  logical datasource: `--datasource <name>=<database>` holds the mapping in `java.json`
+  and a name without one is reported
+- `@References("db.table.column")` on an entity field — or a `@references` tag in its
+  Javadoc — is a foreign key that lives in the code instead of the DDL: it becomes an edge
+  with the file and line as evidence, and `check` fails when it points at a column the
+  ledger does not have. `--annotation` names the annotation; a reference on a class that
+  maps no table is reported
+- `require_declaration: true` makes `check` name every join in code between columns no
+  declaration explains
+- edges merge their evidence: the stronger kind names an edge and every method seen for
+  the pair (`ddl_fk+sql_join+annotation`) stays on it
 - deciding by name: an alias or an ignore rule may be a glob (`*.customer_id`,
   `crm.*.user_id`), and `decisions.yaml` holds one decision per column name — `alias_of`
   makes every column the pattern reaches an alias of that key, `ignore` takes the name out

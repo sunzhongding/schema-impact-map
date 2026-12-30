@@ -44,6 +44,21 @@ class Resolver:
                 return candidate
         return None
 
+    def resolve_name(self, name: str, database: str | None = None) -> str | None:
+        """A table as code names it — ``db.table``, ``schema.table`` or bare — as
+        the ledger does, or ``None`` when the ledger has no such table."""
+        parts = name.split(".")
+        if len(parts) == 2 and name in self.tables:
+            return name
+        hits = self.by_name.get(parts[-1], [])
+        if len(hits) == 1:
+            return hits[0]
+        for owner in (database, self.default_database):
+            candidate = f"{owner}.{parts[-1]}" if owner else ""
+            if candidate in self.tables:
+                return candidate
+        return None
+
     def resolve_column(self, column: exp.Column, aliases: dict[str, str],
                        sole_table: str | None) -> tuple[str, str] | None:
         if not isinstance(column.this, exp.Identifier):
@@ -198,22 +213,32 @@ def parse_sql_files(sql_dir: Path, dialect: str, tables: dict[str, dict],
     return statements
 
 
-def parse_mappers(rendered: list[dict], dialect: str, tables: dict[str, dict],
-                  default_database: str) -> tuple[list[dict], list[str]]:
-    """Mapper statements as the graph sees them.
+def parse_code(
+    rendered: list[dict], dialect: str, tables: dict[str, dict], default_database: str,
+    datasources: dict[str, str] | None = None, source: str = "mapper",
+) -> tuple[list[dict], list[str], set[str], set[str]]:
+    """Statements of code as the graph sees them.
 
-    Each rendering of a statement is parsed on its own and what they touch is
-    united. Returns the statements, the ones no rendering of which parses in
-    this dialect — kept, with nothing to show, and named — and the table
-    names the ledger does not have.
+    A mapper statement carries renderings; each is parsed on its own and what
+    they touch is united. A Java statement carries the tables and columns its
+    reader already named, and only the ledger's spelling of them is settled
+    here — ``datasources`` maps the logical name in ``@DS`` to a database.
+
+    Returns the statements; those no rendering of which parses in this dialect
+    (kept, with nothing to show, and named); the table names the ledger does
+    not have; and the columns code maps that the ledger does not have.
     """
     resolver = Resolver(tables, default_database)
+    datasources = datasources or {}
     statements: list[dict] = []
     unparsed: list[str] = []
     unknown: set[str] = set()
+    unknown_columns: set[str] = set()
     for item in rendered:
+        logical = item.get("datasource") or ""
+        database = datasources.get(logical) if logical else (item.get("database") or None)
         found = {"columns": set(), "joins": [], "tables": set(), "written": set()}
-        parsed_any = False
+        parsed_any = "sql" not in item
         for sql in item.get("sql") or []:
             try:
                 trees = sqlglot.parse(sql, read=dialect)
@@ -222,27 +247,42 @@ def parse_mappers(rendered: list[dict], dialect: str, tables: dict[str, dict],
             for tree in trees:
                 if tree is None:
                     continue
-                one = extract_tree(tree, resolver, item.get("database") or None)
+                one = extract_tree(tree, resolver, database)
                 parsed_any = True
                 found["columns"] |= one["columns"]
                 found["joins"] += one["joins"]
                 found["tables"] |= one["tables"]
                 found["written"] |= one["written"]
                 unknown |= one["unknown"]
+        for table in item.get("tables") or []:
+            resolved = resolver.resolve_name(table, database)
+            if not resolved:
+                unknown.add(table)
+                continue
+            found["tables"].add(resolved)
+            if table in item.get("written") or []:
+                found["written"].add(resolved)
+            for named, column in item.get("columns") or []:
+                if resolver.resolve_name(named, database) != resolved:
+                    continue
+                if any(c["name"] == column for c in resolver.tables[resolved]["columns"]):
+                    found["columns"].add(f"{resolved}.{column}")
+                else:
+                    unknown_columns.add(f"{resolved}.{column}")
         if not parsed_any:
             unparsed.append(f"{item['file']}:{item['line']} {item['name']}")
         statements.append(
             {
-                "id": f"mapper:{item['name']}",
+                "id": f"{source}:{item['name']}:{item['file']}:{item['line']}",
                 "name": item["name"],
                 "kind": item.get("kind", ""),
                 "file": f"{item['file']}:{item['line']}",
                 "line": item["line"],
-                "database": item.get("database") or default_database,
+                "database": database or default_database,
                 "columns": sorted(found["columns"]),
                 "joins": found["joins"],
                 "tables": sorted(found["tables"]),
                 "written": sorted(found["written"]),
             }
         )
-    return statements, unparsed, unknown
+    return statements, unparsed, unknown, unknown_columns

@@ -147,8 +147,8 @@ def test_check_names_what_the_code_touches_and_the_ledger_lacks(extracted: Path,
     assert cli.main(["check", "--data", str(extracted)]) == 0
     out, err = capsys.readouterr()
     assert out.startswith("PASS")
-    assert "1 table name(s) in the mapper XML that the ledger does not have: warehouse_slots" in err
-    assert "1 mapper statement(s) no rendering of which parses here: OrderMapper.xml:" in err
+    assert "1 table name(s) in mappers.json that the ledger does not have: warehouse_slots" in err
+    assert "1 statement(s) in mappers.json render to nothing that parses here: OrderMapper.xml:" in err
     assert f"{NAMESPACE}nothing" in err
 
 
